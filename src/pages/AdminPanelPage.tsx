@@ -45,9 +45,13 @@ import {
   Code,
   MessageSquare,
   ImageIcon,
+  Upload,
+  Loader2,
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
+import { BrandLogoFinder, BrandLogoFinderButton } from '../components/BrandLogoFinder';
 import { CategoryBadge } from '../components/CategoryBadge';
+import { formatVerifiedAgo, formatVerifiedExactDate, toIsoTimestamp } from '../utils/time';
 import { RichArticleRenderer } from '../components/RichArticleRenderer';
 import { CustomDropdown } from '../components/CustomDropdown';
 import { useCustomPopup } from '../context/CustomPopupContext';
@@ -61,9 +65,40 @@ import {
   FeaturedItemConfig,
   SeoConfigMap,
   SeoPageConfig,
-  DEFAULT_SEO_CONFIGS,
-} from '../data/mockData';
+} from '../types';
 import { cn, Pagination } from '../components/ui/shadcn';
+import {
+  rankPopularBrands,
+  rankTrendingDeals,
+  calculateDealTrendingScore,
+  getEffectiveDailyClicks,
+} from '../utils/ranking';
+import {
+  uploadDealLogoToSupabase,
+  deleteDealLogoFromSupabase,
+} from '../lib/supabaseService';
+
+const ADMIN_BRAND_COLORS = [
+  'bg-blue-600',
+  'bg-indigo-600',
+  'bg-emerald-600',
+  'bg-violet-600',
+  'bg-amber-600',
+  'bg-rose-600',
+  'bg-cyan-600',
+  'bg-slate-800',
+];
+
+const CATEGORY_ICON_OPTIONS: { value: Category['iconName']; label: string }[] = [
+  { value: 'Bot', label: 'Bot (AI & Automation)' },
+  { value: 'Cloud', label: 'Cloud (Infrastructure & Hosting)' },
+  { value: 'Terminal', label: 'Terminal (Developer Tools)' },
+  { value: 'Palette', label: 'Palette (Design & Creative)' },
+  { value: 'Zap', label: 'Zap (Productivity & Workflow)' },
+  { value: 'TrendingUp', label: 'TrendingUp (Startups & Growth)' },
+  { value: 'Shield', label: 'Shield (Security & Privacy)' },
+  { value: 'Database', label: 'Database (Data & Analytics)' },
+];
 
 interface AdminPanelPageProps {
   deals: Deal[];
@@ -77,6 +112,10 @@ interface AdminPanelPageProps {
   onAddBrand: (newBrand: Brand) => void;
   onUpdateBrand: (updatedBrand: Brand) => void;
   onDeleteBrand: (brandSlug: string) => void;
+  onAddCategory?: (newCategory: Category) => void;
+  onUpdateCategory?: (updatedCategory: Category) => void;
+  onDeleteCategory?: (categorySlug: string) => void;
+  onRestoreDefaultCategories?: () => void;
   onAddArticle?: (newArticle: BlogArticle) => void;
   onUpdateArticle?: (updatedArticle: BlogArticle) => void;
   onDeleteArticle?: (articleSlug: string) => void;
@@ -106,19 +145,16 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
   onAddBrand,
   onUpdateBrand,
   onDeleteBrand,
+  onAddCategory,
+  onUpdateCategory,
+  onDeleteCategory,
+  onRestoreDefaultCategories,
   onAddArticle,
   onUpdateArticle,
   onDeleteArticle,
-  searchWords = [
-    'namecheap discounts',
-    'substore discounts',
-    'Google ai pro',
-    'ChatGPT Plus discount',
-    'Vultr cloud credits',
-    'Canva Pro promo codes',
-  ],
+  searchWords = [],
   onUpdateSearchWords,
-  seoConfigs = DEFAULT_SEO_CONFIGS,
+  seoConfigs = {},
   onUpdateSeoConfigs,
   onResetAllData,
   onNavigate,
@@ -170,17 +206,24 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
   };
 
   const handleResetSeoPage = (pageKey: string) => {
-    const defaultConfig = DEFAULT_SEO_CONFIGS[pageKey];
-    if (!defaultConfig) return;
+    const emptyConfig: SeoPageConfig = {
+      title: '',
+      description: '',
+      ogTitle: '',
+      ogDescription: '',
+      ogType: 'website',
+      twitterCard: 'summary_large_image',
+      keywords: '',
+    };
     const updated = {
       ...seoState,
-      [pageKey]: defaultConfig,
+      [pageKey]: emptyConfig,
     };
     setSeoState(updated);
     if (onUpdateSeoConfigs) {
       onUpdateSeoConfigs(updated);
     }
-    showNotification(`Reset SEO metadata for "${pageKey}" to default.`);
+    showNotification(`Cleared SEO metadata for "${pageKey}".`);
   };
 
   // Search Words Flipper state
@@ -228,9 +271,80 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
     setTimeout(() => setNotificationMsg(null), 3500);
   };
 
-  // Filtered Deals in Management Table
+  // Brand Management State
+  const [showBrandForm, setShowBrandForm] = useState(false);
+  const [editingBrandSlug, setEditingBrandSlug] = useState<string | null>(null);
+  const [isUploadingBrandLogo, setIsUploadingBrandLogo] = useState(false);
+  const [brandLogoUploadError, setBrandLogoUploadError] = useState<string | null>(null);
+  const [showBrandLogoFinder, setShowBrandLogoFinder] = useState(false);
+  const brandLogoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [brandFormState, setBrandFormState] = useState({
+    name: '',
+    slug: '',
+    categorySlug: categories[0]?.slug || 'ai-tools',
+    officialUrl: '',
+    logoUrl: '',
+    bestDiscount: '',
+    shortDescription: '',
+    isPopular: true,
+    popularityRank: '',
+  });
+
+  const handleUploadBrandLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setBrandLogoUploadError(null);
+    setIsUploadingBrandLogo(true);
+    try {
+      const previousUrl = brandFormState.logoUrl;
+      const { publicUrl } = await uploadDealLogoToSupabase(
+        file,
+        brandFormState.slug || brandFormState.name || 'brand'
+      );
+      setBrandFormState((prev) => ({ ...prev, logoUrl: publicUrl }));
+      if (previousUrl && previousUrl !== publicUrl) {
+        void deleteDealLogoFromSupabase(previousUrl);
+      }
+      showNotification('Logo uploaded to Supabase Storage.');
+    } catch (err: any) {
+      setBrandLogoUploadError(err?.message || 'Failed to upload logo to Supabase Storage.');
+    } finally {
+      setIsUploadingBrandLogo(false);
+    }
+  };
+
+  // Category Management State
+  const [showCategoryForm, setShowCategoryForm] = useState(false);
+  const [editingCategorySlug, setEditingCategorySlug] = useState<string | null>(null);
+  const [categoryFormState, setCategoryFormState] = useState<{
+    name: string;
+    slug: string;
+    iconName: Category['iconName'];
+    description: string;
+  }>({
+    name: '',
+    slug: '',
+    iconName: 'Bot',
+    description: '',
+  });
+
+  // Ranked Popular Brands & Trending Deals lookup
+  const rankedBrands = useMemo(() => rankPopularBrands(brands, deals), [brands, deals]);
+
+  const trendingRankLookup = useMemo(() => {
+    const ranked = rankTrendingDeals(deals, true);
+    const map = new Map<string, { rank: number; score: number }>();
+    ranked.forEach((d) => {
+      map.set(d.id, { rank: d.computedTrendingRank, score: d.trendingScore });
+    });
+    return map;
+  }, [deals]);
+
+  // Filtered Deals in Management Table (sorted by Trending Rank when Trending Only filter is active)
   const filteredDeals = useMemo(() => {
-    return deals.filter((deal) => {
+    const base = deals.filter((deal) => {
       const q = dealSearchQuery.toLowerCase().trim();
       const matchesQuery =
         !q ||
@@ -246,7 +360,16 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
 
       return matchesQuery && matchesCategory && matchesTrending;
     });
-  }, [deals, dealSearchQuery, selectedCategoryFilter, filterTrendingOnly]);
+
+    if (filterTrendingOnly) {
+      return [...base].sort((a, b) => {
+        const ra = trendingRankLookup.get(a.id)?.rank ?? 9999;
+        const rb = trendingRankLookup.get(b.id)?.rank ?? 9999;
+        return ra - rb;
+      });
+    }
+    return base;
+  }, [deals, dealSearchQuery, selectedCategoryFilter, filterTrendingOnly, trendingRankLookup]);
 
   // Pagination for Deals Manager Table
   const [dealTablePage, setDealTablePage] = useState(1);
@@ -372,19 +495,19 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
               type="button"
               onClick={async () => {
                 const ok = await showConfirm({
-                  title: 'Restore Default Demo Data',
-                  message: 'Are you sure you want to restore default demo data? Any custom deals, blog articles, and banner configurations added will be reinitialized.',
-                  confirmText: 'Reset All Data',
+                  title: 'Refresh from Supabase Database',
+                  message: 'Reload all deals, brands, categories, articles, and settings directly from Supabase?',
+                  confirmText: 'Reload from Database',
                   variant: 'warning',
                   icon: 'warning',
                 });
                 if (ok) {
                   onResetAllData();
-                  showNotification('All database records reset to factory defaults.');
+                  showNotification('Reloaded records from Supabase.');
                 }
               }}
-              title="Reset data to defaults"
-              className="h-10 px-3 rounded-lg sm:rounded-xl border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+              title="Refresh data from Supabase"
+              className="h-10 px-3 rounded-lg sm:rounded-xl border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
             </button>
@@ -531,6 +654,7 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
                             <BrandLogo
                               brandSlug={deal.brandSlug}
                               brandName={deal.brandName}
+                              logoUrl={deal.logoUrl}
                               initials={deal.brandInitials}
                               colorClass={deal.brandColor}
                               size="sm"
@@ -544,7 +668,13 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
                                   {deal.brandName}
                                 </span>
                                 <span>·</span>
-                                <span className="truncate">{deal.verifiedAgo}</span>
+                                <time
+                                  className="truncate"
+                                  dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                                  title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+                                >
+                                  {formatVerifiedAgo(deal.verifiedTimestamp, deal.verifiedAgo)}
+                                </time>
                               </div>
                             </div>
                           </div>
@@ -571,10 +701,23 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
 
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {deal.isTrending && (
-                              <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300">
-                                <Flame className="h-3 w-3" />
-                                Trending
+                            {(() => {
+                              const info = trendingRankLookup.get(deal.id);
+                              const isTopTrending = deal.isTrending || (info && info.rank <= 6);
+                              if (!isTopTrending) return null;
+                              return (
+                                <span
+                                  title={`Trending Score: ${info?.score ?? calculateDealTrendingScore(deal)}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300"
+                                >
+                                  <Flame className="h-3 w-3" />
+                                  #{info?.rank ?? '-'} · Score {info?.score ?? calculateDealTrendingScore(deal)}
+                                </span>
+                              );
+                            })()}
+                            {deal.isBlackFriday && (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">
+                                Hot Deal
                               </span>
                             )}
                             {deal.isLimitedTime && (
@@ -595,6 +738,11 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
                               {deal.clicks.toLocaleString()}
                             </span>{' '}
                             clicks
+                            {getEffectiveDailyClicks(deal) > 0 && (
+                              <span className="ml-1.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                                (+{getEffectiveDailyClicks(deal)} today)
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-400">
                             {deal.views.toLocaleString()} views · {deal.successRate}% rate
@@ -742,87 +890,6 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
             </div>
           </div>
 
-          {/* Quick Presets */}
-          <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-3">
-            <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-amber-500" />
-              Quick Banner Presets (Click to Load)
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-              {[
-                {
-                  label: 'Black Friday Deals',
-                  badgeText: 'Black Friday',
-                  message: 'Black Friday 2026: Up to 100% off software, 48-mo free seats & $5,000 compute credits',
-                  ctaText: 'View Doorbusters',
-                  linkUrl: '#black-friday-deals',
-                  isExternal: false,
-                  themeStyle: 'gradient' as const,
-                },
-                {
-                  label: 'Vultr Cloud Credits',
-                  badgeText: 'Flash Pack',
-                  message: 'Get $200 free cloud compute & AI credits across top verified platforms',
-                  ctaText: 'Claim Credits',
-                  linkUrl: 'https://vultr.com',
-                  isExternal: true,
-                  themeStyle: 'gradient' as const,
-                },
-                {
-                  label: 'ChatGPT 48-Mo Seat',
-                  badgeText: 'Partner Deal',
-                  message: 'Get 1 free Business seat for 48 months on ChatGPT Enterprise workspace',
-                  ctaText: 'Reveal Deal',
-                  linkUrl: '/deals/chatgpt-business-discount-48-months',
-                  isExternal: false,
-                  themeStyle: 'dark' as const,
-                },
-                {
-                  label: 'Google Workspace 14D',
-                  badgeText: 'Featured',
-                  message: 'Boost your team productivity with Google Workspace — 14-day free trial',
-                  ctaText: 'Start Trial',
-                  linkUrl: 'https://workspace.google.com',
-                  isExternal: true,
-                  themeStyle: 'primary' as const,
-                },
-                {
-                  label: 'Packs & Grants Directory',
-                  badgeText: 'Grants Hub',
-                  message: 'Over $150,000 in startup cloud credits & student discounts now available',
-                  ctaText: 'Explore Packs',
-                  linkUrl: '/packs',
-                  isExternal: false,
-                  themeStyle: 'emerald' as const,
-                },
-              ].map((preset, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    setBannerForm((prev) => ({
-                      ...prev,
-                      isActive: true,
-                      badgeText: preset.badgeText,
-                      message: preset.message,
-                      ctaText: preset.ctaText,
-                      linkUrl: preset.linkUrl,
-                      isExternal: preset.isExternal,
-                      themeStyle: preset.themeStyle,
-                    }));
-                    showNotification(`Loaded preset: "${preset.label}"`);
-                  }}
-                  className="p-3 text-left rounded-xl border border-slate-200 dark:border-slate-800 hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-all cursor-pointer group"
-                >
-                  <div className="font-semibold text-xs text-slate-900 dark:text-slate-100 group-hover:text-blue-600 flex items-center justify-between">
-                    <span>{preset.label}</span>
-                    <ArrowRight className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity" />
-                  </div>
-                  <div className="text-[11px] text-slate-400 truncate mt-1">{preset.message}</div>
-                </button>
-              ))}
-            </div>
-          </div>
 
           {/* Form Fields */}
           <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-5">
@@ -851,7 +918,7 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
                   type="text"
                   value={bannerForm.badgeText}
                   onChange={(e) => setBannerForm({ ...bannerForm, badgeText: e.target.value })}
-                  placeholder="e.g. Flash Pack, Limited Time, Black Friday"
+                  placeholder="e.g. Flash Pack, Limited Time, Hot Deal"
                   className="w-full h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
@@ -906,26 +973,31 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
                 </label>
                 <div className="grid grid-cols-5 gap-2">
                   {[
-                    { id: 'primary', label: 'Blue', color: 'bg-[#1565FF]' },
+                    { id: 'primary', label: 'Blue', color: 'bg-[#1565FF] christmas-preserve' },
                     { id: 'gradient', label: 'Gradient', color: 'bg-gradient-to-r from-blue-700 to-purple-700' },
                     { id: 'emerald', label: 'Emerald', color: 'bg-emerald-600' },
                     { id: 'amber', label: 'Amber', color: 'bg-amber-600' },
                     { id: 'dark', label: 'Dark', color: 'bg-slate-900' },
-                  ].map((theme) => (
-                    <button
-                      key={theme.id}
-                      type="button"
-                      onClick={() => setBannerForm({ ...bannerForm, themeStyle: theme.id as any })}
-                      className={cn(
-                        'h-10 rounded-xl border flex items-center justify-center text-xs font-semibold text-white shadow-2xs transition-all cursor-pointer relative',
-                        theme.color,
-                        bannerForm.themeStyle === theme.id ? 'ring-2 ring-offset-2 ring-blue-500 scale-102 border-white' : 'border-transparent opacity-85 hover:opacity-100'
-                      )}
-                      title={theme.label}
-                    >
-                      {bannerForm.themeStyle === theme.id && <Check className="h-4 w-4" />}
-                    </button>
-                  ))}
+                  ].map((theme) => {
+                    const normalizedTheme =
+                      (bannerForm.themeStyle as string) === 'blue' ? 'primary' : bannerForm.themeStyle;
+                    const isSelected = normalizedTheme === theme.id;
+                    return (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        onClick={() => setBannerForm({ ...bannerForm, themeStyle: theme.id as any })}
+                        className={cn(
+                          'h-10 rounded-xl border flex items-center justify-center text-xs font-semibold text-white shadow-2xs transition-all cursor-pointer relative',
+                          theme.color,
+                          isSelected ? 'ring-2 ring-offset-2 ring-blue-500 scale-102 border-white' : 'border-transparent opacity-85 hover:opacity-100'
+                        )}
+                        title={theme.label}
+                      >
+                        {isSelected && <Check className="h-4 w-4" />}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -1055,14 +1127,14 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
           const newItem: FeaturedItemConfig = {
             id: newId,
             isActive: true,
-            brandSlug: 'custom-partner',
-            brandName: 'New Partner Deal',
-            badgeLabel: 'SPECIAL OFFER',
-            title: 'New Featured Software Discount',
-            description: 'Exclusive partner promotion available for a limited time.',
+            brandSlug: '',
+            brandName: '',
+            badgeLabel: 'FEATURED',
+            title: '',
+            description: '',
             ctaText: 'Claim Offer',
-            ctaUrl: 'https://example.com',
-            isExternal: true,
+            ctaUrl: '',
+            isExternal: false,
             verifiedText: 'Verified',
           };
           const updated = [...featuredList, newItem];
@@ -1344,104 +1416,6 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
               </div>
             </div>
 
-            {/* Quick Deal Presets */}
-            <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-3">
-              <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-amber-500" />
-                Quick Presets from Platform Catalog (Click to Load or Append)
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                {[
-                  {
-                    label: 'Google Workspace',
-                    brandSlug: 'google-workspace',
-                    brandName: 'Google Workspace',
-                    brandInitials: 'GW',
-                    brandColor: 'bg-blue-600 text-white',
-                    badgeLabel: 'FEATURED DEAL',
-                    title: 'Google Workspace — 14-Day Free Trial',
-                    description: 'Boost your productivity with custom email, cloud storage, security, and collaborative tools.',
-                    ctaText: 'Claim Free Trial',
-                    ctaUrl: 'https://workspace.google.com',
-                    isExternal: true,
-                    dealSlug: 'google-workspace-14-day-free-trial',
-                  },
-                  {
-                    label: 'Vultr Free Credits',
-                    brandSlug: 'vultr',
-                    brandName: 'Vultr',
-                    brandInitials: 'VU',
-                    brandColor: 'bg-blue-900 text-white',
-                    badgeLabel: 'HOT INFRASTRUCTURE',
-                    title: '$300 Vultr Free Credits using Promo Code',
-                    description: 'Vultr offers $300 free for credit-based cloud trial access to new users for 30 days.',
-                    ctaText: 'Claim $300 Credits',
-                    ctaUrl: 'https://vultr.com',
-                    isExternal: false,
-                    dealSlug: '300-vultr-free-credits-promo-code',
-                  },
-                  {
-                    label: 'VideoGen Model 1',
-                    brandSlug: 'videogen',
-                    brandName: 'VideoGen',
-                    brandInitials: 'VG',
-                    brandColor: 'bg-red-500/10 text-red-600 border-red-500/20',
-                    badgeLabel: '$1M POOL',
-                    title: 'VideoGen Deal: Model 1 - $1M Free AI Credits & Video Generation Pool',
-                    description: 'Apply for the $1M shared free-credit pool for selected projects creating automated AI video pipelines.',
-                    ctaText: 'Claim $1M Pool',
-                    ctaUrl: 'https://videogen.io',
-                    isExternal: false,
-                    dealSlug: 'videogen-model-1-1m-free-ai-credits',
-                  },
-                  {
-                    label: 'Beautiful.ai Pro',
-                    brandSlug: 'beautiful-ai',
-                    brandName: 'Beautiful.ai',
-                    brandInitials: 'BA',
-                    brandColor: 'bg-slate-900 text-white',
-                    badgeLabel: 'STUDENT SPECIAL',
-                    title: 'Beautiful.ai Students Discount: 1 Year Free Pro ($144 Value)',
-                    description: 'Smart presentation software that designs for you. Get 1 full year of Pro free for students & educators.',
-                    ctaText: 'Claim 1-Year Free',
-                    ctaUrl: 'https://www.beautiful.ai/education',
-                    isExternal: false,
-                    dealSlug: 'beautiful-ai-students-discount-1-year-free-pro',
-                  },
-                ].map((preset, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => {
-                      const updated: FeaturedItemConfig = {
-                        ...featuredForm,
-                        isActive: true,
-                        brandSlug: preset.brandSlug,
-                        brandName: preset.brandName,
-                        brandInitials: preset.brandInitials,
-                        brandColor: preset.brandColor,
-                        badgeLabel: preset.badgeLabel,
-                        title: preset.title,
-                        description: preset.description,
-                        ctaText: preset.ctaText,
-                        ctaUrl: preset.ctaUrl,
-                        isExternal: preset.isExternal,
-                        dealSlug: preset.dealSlug,
-                      };
-                      handleUpdateForm(updated);
-                      showNotification(`Loaded preset: "${preset.label}" into selected item.`);
-                    }}
-                    className="p-3 text-left rounded-xl border border-slate-200 dark:border-slate-800 hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-blue-950/20 transition-all cursor-pointer group"
-                  >
-                    <div className="font-semibold text-xs text-slate-900 dark:text-slate-100 group-hover:text-blue-600 flex items-center justify-between">
-                      <span>{preset.label}</span>
-                      <ArrowRight className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity" />
-                    </div>
-                    <div className="text-[11px] text-slate-400 truncate mt-1">{preset.title}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
 
             {/* Form Fields for Selected Featured Deal */}
             <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-5">
@@ -1717,47 +1691,437 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
       )}
 
       {/* =========================================================================
-          TAB 3: BRANDS DIRECTORY
+          TAB 3: BRANDS & POPULAR BRANDS RANKING DIRECTORY
           ========================================================================= */}
       {activeTab === 'brands' && (
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-50">
-              Configured Software Brands ({brands.length})
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('/brands')}
-              className="text-xs font-semibold text-blue-600 hover:underline"
-            >
-              View User Brand Directory →
-            </button>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+                <span>Configured & Ranked Brands ({rankedBrands.length})</span>
+                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300">
+                  {rankedBrands.filter((b) => b.isPopular).length} Popular
+                </span>
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Brands are automatically ranked by Popular priority pin, live deal clicks, views, and offer volume.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingBrandSlug(null);
+                  setBrandFormState({
+                    name: '',
+                    slug: '',
+                    categorySlug: categories[0]?.slug || 'ai-tools',
+                    officialUrl: '',
+                    logoUrl: '',
+                    bestDiscount: '',
+                    shortDescription: '',
+                    isPopular: true,
+                    popularityRank: '',
+                  });
+                  setShowBrandForm((v) => !v);
+                }}
+                className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add Popular Brand</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/brands')}
+                className="text-xs font-semibold text-blue-600 hover:underline px-2"
+              >
+                View User Brand Directory →
+              </button>
+            </div>
           </div>
 
+          {/* Add / Edit Brand Form */}
+          {showBrandForm && (
+            <div className="rounded-2xl border border-blue-200/80 dark:border-blue-900/70 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-4 text-left">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <Star className="h-4 w-4 text-amber-500 fill-amber-500" />
+                  <span>{editingBrandSlug ? 'Edit Brand & Popularity Rank' : 'Add New Brand'}</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBrandForm(false);
+                    setEditingBrandSlug(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Brand Name *</label>
+                  <input
+                    type="text"
+                    value={brandFormState.name}
+                    onChange={(e) => {
+                      const name = e.target.value;
+                      setBrandFormState((prev) => ({
+                        ...prev,
+                        name,
+                        slug: editingBrandSlug
+                          ? prev.slug
+                          : name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
+                      }));
+                    }}
+                    placeholder="e.g. Cursor AI"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Brand Slug *</label>
+                  <input
+                    type="text"
+                    disabled={Boolean(editingBrandSlug)}
+                    value={brandFormState.slug}
+                    onChange={(e) => setBrandFormState((prev) => ({ ...prev, slug: e.target.value }))}
+                    placeholder="e.g. cursor-ai"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60 font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Category Vertical</label>
+                  <CustomDropdown
+                    value={brandFormState.categorySlug}
+                    onChange={(val) => setBrandFormState((prev) => ({ ...prev, categorySlug: val }))}
+                    options={categories.map((c) => ({ value: c.slug, label: c.name }))}
+                    size="sm"
+                    className="w-full"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Official Website URL</label>
+                  <input
+                    type="url"
+                    value={brandFormState.officialUrl}
+                    onChange={(e) => setBrandFormState((prev) => ({ ...prev, officialUrl: e.target.value }))}
+                    placeholder="https://cursor.com"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Best Discount Label</label>
+                  <input
+                    type="text"
+                    value={brandFormState.bestDiscount}
+                    onChange={(e) => setBrandFormState((prev) => ({ ...prev, bestDiscount: e.target.value }))}
+                    placeholder="e.g. 50% OFF"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="space-y-1.5 sm:col-span-2 lg:col-span-3">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Brand Logo (Upload to Supabase Storage or paste URL)
+                  </label>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                    <BrandLogo
+                      brandSlug={brandFormState.slug || 'brand'}
+                      brandName={brandFormState.name || 'Brand'}
+                      logoUrl={brandFormState.logoUrl}
+                      initials={(brandFormState.name || 'BR').slice(0, 2).toUpperCase()}
+                      colorClass="bg-blue-600"
+                      size="md"
+                      className="h-11 w-11 rounded-xl shrink-0"
+                    />
+                    <div className="flex-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
+                      <input
+                        ref={brandLogoFileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif"
+                        onChange={handleUploadBrandLogo}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={isUploadingBrandLogo}
+                        onClick={() => brandLogoFileInputRef.current?.click()}
+                        className="h-9 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                      >
+                        {isUploadingBrandLogo ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="h-3.5 w-3.5" />
+                        )}
+                        <span>{isUploadingBrandLogo ? 'Uploading...' : 'Upload Logo'}</span>
+                      </button>
+                      <BrandLogoFinderButton
+                        isOpen={showBrandLogoFinder}
+                        onToggle={() => setShowBrandLogoFinder((prev) => !prev)}
+                        disabled={isUploadingBrandLogo}
+                      />
+                      <input
+                        type="url"
+                        value={brandFormState.logoUrl}
+                        onChange={(e) => {
+                          setBrandLogoUploadError(null);
+                          setBrandFormState((prev) => ({ ...prev, logoUrl: e.target.value }));
+                        }}
+                        placeholder="https://... or upload PNG/JPG/WebP/SVG (max 2MB)"
+                        className="flex-1 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100 min-w-0"
+                      />
+                      {brandFormState.logoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const prevUrl = brandFormState.logoUrl;
+                            setBrandFormState((prev) => ({ ...prev, logoUrl: '' }));
+                            setBrandLogoUploadError(null);
+                            void deleteDealLogoFromSupabase(prevUrl);
+                          }}
+                          className="h-9 px-2.5 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer"
+                          title="Remove uploaded logo"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <BrandLogoFinder
+                    isOpen={showBrandLogoFinder}
+                    onClose={() => setShowBrandLogoFinder(false)}
+                    initialQuery={brandFormState.name}
+                    onSelectUploaded={(publicUrl) => {
+                      setBrandLogoUploadError(null);
+                      setBrandFormState((prev) => ({ ...prev, logoUrl: publicUrl }));
+                      setShowBrandLogoFinder(false);
+                    }}
+                  />
+                  {brandLogoUploadError && (
+                    <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                      {brandLogoUploadError}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Short Brand Summary</label>
+                <input
+                  type="text"
+                  value={brandFormState.shortDescription}
+                  onChange={(e) => setBrandFormState((prev) => ({ ...prev, shortDescription: e.target.value }))}
+                  placeholder="Verified software discounts and promo codes..."
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={brandFormState.isPopular}
+                      onChange={(e) => setBrandFormState((prev) => ({ ...prev, isPopular: e.target.checked }))}
+                      className="h-4 w-4 rounded border-slate-300 text-amber-500 focus:ring-amber-500 cursor-pointer"
+                    />
+                    <span>Feature in Popular Brands</span>
+                  </label>
+
+                  {brandFormState.isPopular && (
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Priority Rank # (optional):
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        placeholder="Auto"
+                        value={brandFormState.popularityRank}
+                        onChange={(e) => setBrandFormState((prev) => ({ ...prev, popularityRank: e.target.value }))}
+                        className="w-20 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBrandForm(false);
+                      setEditingBrandSlug(null);
+                    }}
+                    className="h-9 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmedName = brandFormState.name.trim();
+                      const slug = (brandFormState.slug || trimmedName)
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, '-')
+                        .replace(/(^-|-$)/g, '');
+                      if (!trimmedName || !slug) {
+                        showAlert({
+                          title: 'Missing Brand Name',
+                          message: 'Please enter a valid Brand Name and Slug.',
+                          variant: 'warning',
+                        });
+                        return;
+                      }
+                      const cat = categories.find((c) => c.slug === brandFormState.categorySlug) || categories[0];
+                      const existing = editingBrandSlug ? brands.find((b) => b.slug === editingBrandSlug) : null;
+                      const initials =
+                        existing?.initials ||
+                        trimmedName
+                          .split(/\s+/)
+                          .map((w) => w[0])
+                          .join('')
+                          .slice(0, 2)
+                          .toUpperCase();
+                      const parsedRank = brandFormState.popularityRank.trim()
+                        ? Math.max(1, Number(brandFormState.popularityRank))
+                        : undefined;
+
+                      const shortDesc =
+                        brandFormState.shortDescription.trim() ||
+                        `Verified software discounts and promo codes for ${trimmedName}.`;
+
+                      const payload: Brand = {
+                        slug,
+                        name: trimmedName,
+                        initials,
+                        colorClass: existing?.colorClass || ADMIN_BRAND_COLORS[brands.length % ADMIN_BRAND_COLORS.length],
+                        logoUrl: brandFormState.logoUrl.trim() || '',
+                        categorySlug: cat?.slug || brandFormState.categorySlug || 'ai-tools',
+                        categoryName: cat?.name || existing?.categoryName || 'AI Tools',
+                        shortDescription: shortDesc,
+                        longDescription: existing?.longDescription || shortDesc,
+                        officialUrl: brandFormState.officialUrl.trim() || existing?.officialUrl || 'https://',
+                        foundedYear: existing?.foundedYear || new Date().getFullYear(),
+                        headquarters: existing?.headquarters || 'Global',
+                        targetAudience: existing?.targetAudience || 'Developers, Teams & Startups',
+                        supportEmail: existing?.supportEmail || '',
+                        activeDealsCount: deals.filter((d) => d.brandSlug === slug).length,
+                        totalClicks: existing?.totalClicks || 0,
+                        bestDiscount: brandFormState.bestDiscount.trim() || existing?.bestDiscount || 'Verified Deals',
+                        rating: existing?.rating || '4.8',
+                        expiredDeals: existing?.expiredDeals || [],
+                        pricingTiers: existing?.pricingTiers || [],
+                        faqs: existing?.faqs || [],
+                        competitorSlugs: existing?.competitorSlugs || [],
+                        isPopular: brandFormState.isPopular,
+                        popularityRank:
+                          brandFormState.isPopular && parsedRank && Number.isFinite(parsedRank)
+                            ? parsedRank
+                            : undefined,
+                      };
+
+                      if (editingBrandSlug) {
+                        onUpdateBrand(payload);
+                        showNotification(`Updated brand "${payload.name}".`);
+                      } else {
+                        if (brands.some((b) => b.slug === slug)) {
+                          showAlert({
+                            title: 'Duplicate Brand Slug',
+                            message: `A brand with slug "${slug}" already exists.`,
+                            variant: 'warning',
+                          });
+                          return;
+                        }
+                        onAddBrand(payload);
+                        showNotification(`Added brand "${payload.name}".`);
+                      }
+                      setShowBrandForm(false);
+                      setEditingBrandSlug(null);
+                    }}
+                    className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>{editingBrandSlug ? 'Save Brand Changes' : 'Create Brand'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-            {brands.map((b) => {
-              const brandDeals = deals.filter((d) => d.brandSlug === b.slug);
+            {rankedBrands.map((b) => {
               return (
                 <div
                   key={b.slug}
-                  className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-2xs space-y-3 text-left"
+                  className={cn(
+                    'rounded-xl border bg-white dark:bg-slate-900 p-4 shadow-2xs space-y-3 text-left transition-colors',
+                    b.isPopular
+                      ? 'border-amber-200/90 dark:border-amber-800/70'
+                      : 'border-slate-200/80 dark:border-slate-800'
+                  )}
                 >
-                  <div className="flex items-center justify-between">
-                    <BrandLogo
-                      brandSlug={b.slug}
-                      brandName={b.name}
-                      initials={b.initials}
-                      colorClass={b.colorClass}
-                      size="md"
-                    />
-                    <span className="text-xs font-semibold text-blue-600 bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded-full">
-                      {brandDeals.length} active deals
-                    </span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <BrandLogo
+                        brandSlug={b.slug}
+                        brandName={b.name}
+                        initials={b.initials}
+                        colorClass={b.colorClass || 'bg-blue-600'}
+                        logoUrl={b.logoUrl}
+                        size="md"
+                      />
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                        Rank #{b.computedRank}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateBrand({
+                          ...b,
+                          isPopular: !b.isPopular,
+                        });
+                        showNotification(
+                          !b.isPopular
+                            ? `Featured "${b.name}" in Popular Brands.`
+                            : `Removed "${b.name}" from featured Popular Brands.`
+                        );
+                      }}
+                      title={b.isPopular ? 'Featured as Popular Brand (click to toggle)' : 'Mark as Popular Brand'}
+                      className={cn(
+                        'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer',
+                        b.isPopular
+                          ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                          : 'bg-slate-50 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700 hover:text-amber-600'
+                      )}
+                    >
+                      <Star className={cn('h-3 w-3', b.isPopular && 'fill-amber-500 text-amber-500')} />
+                      <span>{b.isPopular ? 'Popular' : 'Set Popular'}</span>
+                    </button>
                   </div>
+
                   <div>
                     <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">{b.name}</h3>
                     <p className="text-xs text-slate-500">{b.categoryName}</p>
+                    <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="font-semibold text-blue-600 dark:text-blue-400">
+                        {b.liveDealsCount} active deals
+                      </span>
+                      <span>·</span>
+                      <span>{b.liveClicks.toLocaleString()} clicks</span>
+                      <span>·</span>
+                      <span>Score {b.popularityScore}</span>
+                    </div>
                   </div>
+
                   <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
                     <button
                       type="button"
@@ -1766,16 +2130,49 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
                     >
                       Brand Page
                     </button>
-                    {b.officialUrl && (
-                      <a
-                        href={b.officialUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-slate-400 hover:text-slate-600 inline-flex items-center gap-1"
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingBrandSlug(b.slug);
+                          setBrandFormState({
+                            name: b.name,
+                            slug: b.slug,
+                            categorySlug: b.categorySlug,
+                            officialUrl: b.officialUrl || '',
+                            logoUrl: b.logoUrl || '',
+                            bestDiscount: b.bestDiscount || '',
+                            shortDescription: b.shortDescription || '',
+                            isPopular: Boolean(b.isPopular),
+                            popularityRank: b.popularityRank ? String(b.popularityRank) : '',
+                          });
+                          setShowBrandForm(true);
+                        }}
+                        className="h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
                       >
-                        Site <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
+                        <Edit3 className="h-3 w-3" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await showConfirm({
+                            title: 'Delete Brand',
+                            message: `Remove "${b.name}" from the brands directory? Existing deals referencing it will remain intact.`,
+                            confirmText: 'Delete Brand',
+                            variant: 'danger',
+                          });
+                          if (ok) {
+                            onDeleteBrand(b.slug);
+                            showNotification(`Deleted brand "${b.name}".`);
+                          }
+                        }}
+                        className="h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center justify-center cursor-pointer"
+                        title="Delete brand"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -1785,39 +2182,298 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
       )}
 
       {/* =========================================================================
-          TAB 4: CATEGORIES DIRECTORY
+          TAB 4: CATEGORIES DIRECTORY (ADD, EDIT, DELETE, RESTORE DEFAULTS)
           ========================================================================= */}
       {activeTab === 'categories' && (
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-50">
-              Taxonomy Categories ({categories.length})
-            </h2>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-50">
+                Taxonomy Categories ({categories.length})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Add, customize, or restore standard software categories synced directly with Supabase.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onRestoreDefaultCategories && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await showConfirm({
+                      title: 'Restore Standard Categories',
+                      message: 'Restore any missing default categories (AI Tools, Cloud Hosting, Dev Tools, Design, Productivity, Student & Startup, Security, Data) into Supabase? Existing custom categories will be preserved.',
+                      confirmText: 'Restore Categories',
+                      variant: 'info',
+                    });
+                    if (ok) {
+                      onRestoreDefaultCategories();
+                      showNotification('Restored standard categories to Supabase.');
+                    }
+                  }}
+                  className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Restore Defaults</span>
+                </button>
+              )}
+
+              {onAddCategory && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCategorySlug(null);
+                    setCategoryFormState({
+                      name: '',
+                      slug: '',
+                      iconName: 'Bot',
+                      description: '',
+                    });
+                    setShowCategoryForm((v) => !v);
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Category</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-            {categories.map((c) => (
-              <div
-                key={c.slug}
-                className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 shadow-2xs text-left"
-              >
-                <div className="flex items-center justify-between">
-                  <CategoryBadge categorySlug={c.slug} categoryName={c.name} size="sm" />
-                  <span className="text-xs font-semibold text-slate-500">{c.activeDealsCount} Deals</span>
+          {/* Inline Add / Edit Category Form */}
+          {showCategoryForm && (
+            <div className="rounded-2xl border border-blue-200/80 dark:border-blue-900/70 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-4 text-left">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <FolderTree className="h-4 w-4 text-blue-600" />
+                  <span>{editingCategorySlug ? 'Edit Category' : 'Add New Category'}</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCategoryForm(false);
+                    setEditingCategorySlug(null);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Category Name *
+                  </label>
+                  <input
+                    type="text"
+                    value={categoryFormState.name}
+                    onChange={(e) => {
+                      const name = e.target.value;
+                      setCategoryFormState((prev) => ({
+                        ...prev,
+                        name,
+                        slug: editingCategorySlug
+                          ? prev.slug
+                          : name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
+                      }));
+                    }}
+                    placeholder="e.g. AI Agents"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                  />
                 </div>
-                <h3 className="font-bold text-base text-slate-900 dark:text-slate-100">{c.name}</h3>
-                <p className="text-xs text-slate-500 leading-relaxed">{c.description}</p>
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate(`/categories/${c.slug}`)}
-                    className="text-xs font-semibold text-blue-600 hover:underline"
-                  >
-                    Browse Category Directory →
-                  </button>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    URL Slug *
+                  </label>
+                  <input
+                    type="text"
+                    disabled={Boolean(editingCategorySlug)}
+                    value={categoryFormState.slug}
+                    onChange={(e) => setCategoryFormState((prev) => ({ ...prev, slug: e.target.value }))}
+                    placeholder="e.g. ai-agents"
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60 font-mono"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Category Icon
+                  </label>
+                  <CustomDropdown
+                    value={categoryFormState.iconName}
+                    onChange={(val) =>
+                      setCategoryFormState((prev) => ({
+                        ...prev,
+                        iconName: val as Category['iconName'],
+                      }))
+                    }
+                    options={CATEGORY_ICON_OPTIONS}
+                    size="sm"
+                    className="w-full"
+                  />
                 </div>
               </div>
-            ))}
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Category Description
+                </label>
+                <textarea
+                  rows={2}
+                  value={categoryFormState.description}
+                  onChange={(e) => setCategoryFormState((prev) => ({ ...prev, description: e.target.value }))}
+                  placeholder="Describe the tools, credits, and software deals included in this category..."
+                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCategoryForm(false);
+                    setEditingCategorySlug(null);
+                  }}
+                  className="h-9 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const trimmedName = categoryFormState.name.trim();
+                    const slug = (categoryFormState.slug || trimmedName)
+                      .toLowerCase()
+                      .replace(/[^a-z0-9]+/g, '-')
+                      .replace(/(^-|-$)/g, '');
+                    if (!trimmedName || !slug) {
+                      showAlert({
+                        title: 'Missing Category Details',
+                        message: 'Please provide both a Category Name and a valid Slug.',
+                        variant: 'warning',
+                      });
+                      return;
+                    }
+
+                    const existingCat = editingCategorySlug
+                      ? categories.find((c) => c.slug === editingCategorySlug)
+                      : null;
+
+                    const payload: Category = {
+                      slug,
+                      name: trimmedName,
+                      iconName: categoryFormState.iconName,
+                      description:
+                        categoryFormState.description.trim() ||
+                        `Verified promo codes and software discounts for ${trimmedName}.`,
+                      activeDealsCount: deals.filter((d) => d.categorySlug === slug).length,
+                      curatedEditorial:
+                        existingCat?.curatedEditorial ||
+                        `Curated verified software promo codes, credits, and volume discounts in ${trimmedName}.`,
+                      topBrandSlugs: existingCat?.topBrandSlugs || [],
+                    };
+
+                    if (editingCategorySlug) {
+                      onUpdateCategory?.(payload);
+                      showNotification(`Updated category "${payload.name}".`);
+                    } else {
+                      if (categories.some((c) => c.slug === slug)) {
+                        showAlert({
+                          title: 'Duplicate Category',
+                          message: `Category slug "${slug}" already exists.`,
+                          variant: 'warning',
+                        });
+                        return;
+                      }
+                      onAddCategory?.(payload);
+                      showNotification(`Added category "${payload.name}".`);
+                    }
+                    setShowCategoryForm(false);
+                    setEditingCategorySlug(null);
+                  }}
+                  className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>{editingCategorySlug ? 'Save Category' : 'Create Category'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+            {categories.map((c) => {
+              const liveDealsCount = deals.filter((d) => d.categorySlug === c.slug).length;
+              return (
+                <div
+                  key={c.slug}
+                  className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 shadow-2xs text-left flex flex-col justify-between"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <CategoryBadge categorySlug={c.slug} categoryName={c.name} size="sm" />
+                      <span className="text-xs font-semibold text-slate-500">
+                        {liveDealsCount} {liveDealsCount === 1 ? 'Deal' : 'Deals'}
+                      </span>
+                    </div>
+                    <h3 className="font-bold text-base text-slate-900 dark:text-slate-100">{c.name}</h3>
+                    <p className="text-xs text-slate-500 leading-relaxed">{c.description}</p>
+                  </div>
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/categories/${c.slug}`)}
+                      className="text-xs font-semibold text-blue-600 hover:underline"
+                    >
+                      Browse →
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {onUpdateCategory && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCategorySlug(c.slug);
+                            setCategoryFormState({
+                              name: c.name,
+                              slug: c.slug,
+                              iconName: c.iconName || 'Bot',
+                              description: c.description || '',
+                            });
+                            setShowCategoryForm(true);
+                          }}
+                          className="h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                      {onDeleteCategory && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await showConfirm({
+                              title: 'Delete Category',
+                              message: `Delete category "${c.name}"? Deals in this category will remain in the catalog.`,
+                              confirmText: 'Delete Category',
+                              variant: 'danger',
+                            });
+                            if (ok) {
+                              onDeleteCategory(c.slug);
+                              showNotification(`Deleted category "${c.name}".`);
+                            }
+                          }}
+                          className="h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center justify-center cursor-pointer"
+                          title="Delete category"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -2105,25 +2761,6 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <span>Active Rotation List ({flipperWordsList.length})</span>
               </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  const defaults = [
-                    'namecheap discounts',
-                    'substore discounts',
-                    'Google ai pro',
-                    'ChatGPT Plus discount',
-                    'Vultr cloud credits',
-                    'Canva Pro promo codes',
-                  ];
-                  setFlipperWordsList(defaults);
-                  if (onUpdateSearchWords) onUpdateSearchWords(defaults);
-                  showNotification('Reset search words to default list.');
-                }}
-                className="text-xs text-slate-500 hover:text-blue-600 cursor-pointer"
-              >
-                Reset to Defaults
-              </button>
             </div>
 
             <div className="space-y-2">
@@ -2269,10 +2906,15 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
 
           {/* Active Page SEO Form & Live Previews */}
           {(() => {
-            const pageConfig: SeoPageConfig =
-              seoState[activeSeoPageKey] ||
-              DEFAULT_SEO_CONFIGS[activeSeoPageKey] ||
-              DEFAULT_SEO_CONFIGS['home'];
+            const pageConfig: SeoPageConfig = seoState[activeSeoPageKey] || {
+              title: '',
+              description: '',
+              ogTitle: '',
+              ogDescription: '',
+              ogType: 'website',
+              twitterCard: 'summary_large_image',
+              keywords: '',
+            };
 
             return (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -2295,10 +2937,10 @@ export const AdminPanelPage: React.FC<AdminPanelPageProps> = ({
                       <button
                         type="button"
                         onClick={() => handleResetSeoPage(activeSeoPageKey)}
-                        className="text-xs text-slate-500 hover:text-blue-600 cursor-pointer flex items-center gap-1"
+                        className="text-xs text-slate-500 hover:text-red-600 cursor-pointer flex items-center gap-1"
                       >
                         <RotateCcw className="h-3 w-3" />
-                        <span>Reset Defaults</span>
+                        <span>Clear Fields</span>
                       </button>
                     </div>
 

@@ -4,15 +4,15 @@ import {
   ShieldCheck,
   Wallet,
   Mail,
-  Clock,
   Calendar,
   Lock,
   Scale,
   CheckCircle2,
   Send,
-  Building2,
   MessageSquare,
   HelpCircle,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
 import {
   Button,
@@ -21,6 +21,7 @@ import {
   cn,
 } from '../components/ui/shadcn';
 import { CustomDropdown } from '../components/CustomDropdown';
+import { submitContactMessageToSupabase } from '../lib/supabaseService';
 
 // ============================================================================
 // PAGE 10: ABOUT US PAGE (/about)
@@ -136,14 +137,67 @@ export const AboutPage: React.FC<{ onNavigate?: (path: string) => void }> = ({ o
 // ============================================================================
 // PAGE 11: CONTACT & SUPPORT PAGE (/contact)
 // ============================================================================
+const FORMSPREE_CONTACT_ENDPOINT = 'https://formspree.io/f/xoedjpob';
+
 export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ({ onNavigate = () => {} }) => {
   const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [form, setForm] = useState({ name: '', email: '', subject: 'Deal Issue', message: '' });
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (form.name && form.email && form.message) {
+    const trimmedName = form.name.trim();
+    const trimmedEmail = form.email.trim();
+    const trimmedMessage = form.message.trim();
+
+    if (!trimmedName || !trimmedEmail || !trimmedMessage) {
+      setSubmitError('Please fill in your name, email address, and message.');
+      return;
+    }
+
+    setSubmitting(true);
+    setSubmitError(null);
+
+    try {
+      const response = await fetch(FORMSPREE_CONTACT_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          name: trimmedName,
+          email: trimmedEmail,
+          subject: form.subject,
+          _subject: `[Couponify Contact] ${form.subject} — ${trimmedName}`,
+          message: trimmedMessage,
+        }),
+      });
+
+      const payload = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        const errorDetails = Array.isArray(payload?.errors)
+          ? payload.errors.map((err: { message?: string }) => err.message).filter(Boolean).join(', ')
+          : '';
+        throw new Error(errorDetails || 'Failed to send inquiry. Please try again.');
+      }
+
+      // Also persist a copy in Supabase without blocking the Formspree confirmation
+      submitContactMessageToSupabase({
+        name: trimmedName,
+        email: trimmedEmail,
+        subject: form.subject,
+        message: trimmedMessage,
+      }).catch(() => {});
+
+      setForm({ name: '', email: '', subject: 'Deal Issue', message: '' });
       setSubmitted(true);
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Unable to submit your inquiry right now. Please try again.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -179,14 +233,29 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ({
                 </p>
                 <Button
                   variant="outline"
-                  onClick={() => setSubmitted(false)}
+                  onClick={() => {
+                    setSubmitted(false);
+                    setSubmitError(null);
+                  }}
                   className="h-10 text-xs rounded-lg mt-2 cursor-pointer"
                 >
                   Send Another Message
                 </Button>
               </div>
             ) : (
-              <form onSubmit={handleSubmit} className="space-y-4 text-left">
+              <form
+                action={FORMSPREE_CONTACT_ENDPOINT}
+                method="POST"
+                onSubmit={handleSubmit}
+                className="space-y-4 text-left"
+              >
+                {submitError && (
+                  <div className="flex items-center gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-xs sm:text-sm font-medium text-red-700 dark:text-red-300">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-red-500" />
+                    <span>{submitError}</span>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
                     <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -194,6 +263,7 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ({
                     </label>
                     <input
                       type="text"
+                      name="name"
                       required
                       value={form.name}
                       onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -208,6 +278,7 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ({
                     </label>
                     <input
                       type="email"
+                      name="email"
                       required
                       value={form.email}
                       onChange={(e) => setForm({ ...form, email: e.target.value })}
@@ -240,6 +311,7 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ({
                   </label>
                   <textarea
                     rows={4}
+                    name="message"
                     required
                     value={form.message}
                     onChange={(e) => setForm({ ...form, message: e.target.value })}
@@ -250,10 +322,20 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ({
 
                 <button
                   type="submit"
-                  className="h-10 px-5 rounded-lg sm:rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs sm:text-sm inline-flex items-center gap-2 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#1565FF]"
+                  disabled={submitting}
+                  className="h-10 px-5 rounded-lg sm:rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold text-xs sm:text-sm inline-flex items-center gap-2 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#1565FF]"
                 >
-                  <Send className="h-4 w-4" />
-                  <span>Send Inquiry</span>
+                  {submitting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Sending Inquiry...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="h-4 w-4" />
+                      <span>Send Inquiry</span>
+                    </>
+                  )}
                 </button>
               </form>
             )}
@@ -269,15 +351,12 @@ export const ContactPage: React.FC<{ onNavigate?: (path: string) => void }> = ({
             <div className="space-y-3 text-xs text-slate-600 dark:text-slate-400">
               <div className="flex items-center gap-3">
                 <Mail className="h-4 w-4 text-blue-600 shrink-0" />
-                <span>support@couponify.io</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <Clock className="h-4 w-4 text-blue-600 shrink-0" />
-                <span>Response SLA: Within 24 hours</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <Building2 className="h-4 w-4 text-blue-600 shrink-0" />
-                <span>San Francisco, CA & Remote Global</span>
+                <a
+                  href="mailto:support@couponify.co.zw"
+                  className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                >
+                  support@couponify.co.zw
+                </a>
               </div>
             </div>
           </div>

@@ -1,23 +1,40 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import {
-  INITIAL_DEALS,
-  BRANDS,
-  CATEGORIES,
-  PERKS_DATA,
-  BLOG_ARTICLES,
   BlogArticle,
+  Brand,
   Deal,
-  DEFAULT_TOP_BANNER,
-  DEFAULT_FEATURED_ITEM,
-  DEFAULT_FEATURED_ITEMS,
-  DEFAULT_VIEWFLIPPER_WORDS,
-  DEFAULT_SEO_CONFIGS,
+  Category,
+  PerkItem,
   SeoConfigMap,
   TopBannerConfig,
   FeaturedItemConfig,
-} from './data/mockData';
+} from './types';
+import { supabase } from './lib/supabase';
+import {
+  fetchFullWebsiteStateFromSupabase,
+  upsertDealToSupabase,
+  deleteDealFromSupabase,
+  incrementDealEngagementInSupabase,
+  upsertBrandToSupabase,
+  deleteBrandFromSupabase,
+  upsertCategoryToSupabase,
+  deleteCategoryFromSupabase,
+  restoreDefaultCategoriesInSupabase,
+  upsertArticleToSupabase,
+  deleteArticleFromSupabase,
+  upsertSiteSettingToSupabase,
+  rowToDeal,
+  HydratedSiteData,
+} from './lib/supabaseService';
+import {
+  calculateDealTrendingScore,
+  getEffectiveDailyClicks,
+  getTodayUtcDateString,
+} from './utils/ranking';
+import { formatVerifiedAgo, normalizeTimestampMs } from './utils/time';
 import { LayoutShell } from './components/LayoutShell';
+import { AdminAuthGate } from './components/AdminAuthGate';
 import { HomePage, DealDetailPage } from './pages/HomeAndDealPages';
 import {
   BrandsDirectoryPage,
@@ -46,13 +63,40 @@ import { AdminPanelPage } from './pages/AdminPanelPage';
 import { AdminDealEditorPage } from './pages/AdminDealEditorPage';
 import { AdminBlogEditorPage } from './pages/AdminBlogEditorPage';
 
+const EMPTY_BANNER: TopBannerConfig = {
+  id: 'banner-main',
+  isActive: false,
+  badgeText: '',
+  message: '',
+  ctaText: '',
+  linkUrl: '',
+  isExternal: false,
+  themeStyle: 'primary',
+};
+
+const EMPTY_FEATURED_ITEM: FeaturedItemConfig = {
+  id: 'featured-empty',
+  isActive: false,
+  brandSlug: '',
+  brandName: '',
+  badgeLabel: '',
+  title: '',
+  description: '',
+  ctaText: '',
+  ctaUrl: '',
+  isExternal: false,
+};
+
 export default function App() {
   const [currentPath, setCurrentPath] = useState<string>(() => {
     const p = window.location.pathname;
     return p && p !== '' ? p : '/';
   });
 
-  // Persistent dark mode via localStorage
+  // In-memory admin session token (intentionally cleared on reload; never persisted to web storage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+
+  // Persistent dark mode UI preference via localStorage
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('couponify_theme');
@@ -65,122 +109,165 @@ export default function App() {
     }
   });
 
-  // Persistent deals state via localStorage
-  const [deals, setDeals] = useState<Deal[]>(() => {
+  // Persistent seasonal Christmas theme preference via localStorage (enabled by default)
+  const [christmasMode, setChristmasMode] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('couponify_deals');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
+      const saved = localStorage.getItem('couponify_christmas_theme');
+      if (saved !== null) {
+        return saved === 'on';
       }
-    } catch {}
-    return INITIAL_DEALS;
+      return true;
+    } catch {
+      return true;
+    }
   });
 
-  // Persistent brands state via localStorage
-  const [brands, setBrands] = useState(BRANDS);
-
-  // Persistent top announcement banner state via localStorage
-  const [topBanner, setTopBanner] = useState<TopBannerConfig>(() => {
+  useEffect(() => {
+    document.documentElement.classList.toggle('christmas', christmasMode);
     try {
-      const saved = localStorage.getItem('couponify_top_banner');
-      if (saved) {
-        return JSON.parse(saved);
-      }
-    } catch {}
-    return DEFAULT_TOP_BANNER;
-  });
+      localStorage.setItem('couponify_christmas_theme', christmasMode ? 'on' : 'off');
+    } catch {
+      // Ignore storage errors in restricted browsing contexts
+    }
+  }, [christmasMode]);
 
-  // Persistent featured spotlight deals state via localStorage (supports multi-item carousel)
-  const [featuredItems, setFeaturedItems] = useState<FeaturedItemConfig[]>(() => {
-    try {
-      const saved = localStorage.getItem('couponify_featured_items');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-      const legacy = localStorage.getItem('couponify_featured_item');
-      if (legacy) {
-        const item = JSON.parse(legacy);
-        return [item, ...DEFAULT_FEATURED_ITEMS.slice(1)];
-      }
-    } catch {}
-    return DEFAULT_FEATURED_ITEMS;
-  });
+  const handleToggleChristmasMode = useCallback(() => {
+    setChristmasMode((prev) => !prev);
+  }, []);
 
-  const featuredItem = featuredItems[0] || DEFAULT_FEATURED_ITEM;
+  // Database-only application states (100% hydrated from Supabase)
+  const [deals, setDeals] = useState<Deal[]>([]);
+  const [brands, setBrands] = useState<Brand[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [perks, setPerks] = useState<PerkItem[]>([]);
+  const [articles, setArticles] = useState<BlogArticle[]>([]);
+  const [topBanner, setTopBanner] = useState<TopBannerConfig>(EMPTY_BANNER);
+  const [featuredItems, setFeaturedItems] = useState<FeaturedItemConfig[]>([]);
+  const [searchWords, setSearchWords] = useState<string[]>([]);
+  const [seoConfigs, setSeoConfigs] = useState<SeoConfigMap>({});
 
-  // Persistent articles state via localStorage (hydrated with latest production fields)
-  const [articles, setArticles] = useState<BlogArticle[]>(() => {
-    try {
-      const saved = localStorage.getItem('couponify_articles');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const defaultMap = new Map(BLOG_ARTICLES.map((a) => [a.slug, a]));
-          const savedSlugs = new Set(parsed.map((item: BlogArticle) => item.slug));
-          const newDefaults = BLOG_ARTICLES.filter((a) => !savedSlugs.has(a.slug));
-          const mergedSaved = parsed.map((item: BlogArticle) => {
-            const def = defaultMap.get(item.slug);
-            if (!def) return item;
-            return {
-              ...def,
-              ...item,
-              coverImage: item.coverImage || def.coverImage,
-              metaImage: item.metaImage || def.metaImage,
-              metaTitle: item.metaTitle || def.metaTitle,
-              metaDescription: item.metaDescription || def.metaDescription,
-              content: item.content || def.content,
-              tags: item.tags && item.tags.length > 0 ? item.tags : def.tags,
-              keyTakeaways:
-                item.keyTakeaways && item.keyTakeaways.length > 0
-                  ? item.keyTakeaways
-                  : def.keyTakeaways,
-            };
-          });
-          return [...mergedSaved, ...newDefaults];
-        }
-      }
-    } catch {}
-    return BLOG_ARTICLES;
-  });
-
-  // Persistent search bar placeholder viewflipper words via localStorage
-  const [searchWords, setSearchWords] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('couponify_search_words');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch {}
-    return DEFAULT_VIEWFLIPPER_WORDS;
-  });
-
-  // Persistent SEO configurations via localStorage
-  const [seoConfigs, setSeoConfigs] = useState<SeoConfigMap>(() => {
-    try {
-      const saved = localStorage.getItem('couponify_seo_configs');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          return { ...DEFAULT_SEO_CONFIGS, ...parsed };
-        }
-      }
-    } catch {}
-    return DEFAULT_SEO_CONFIGS;
-  });
+  const featuredItem = featuredItems[0] || EMPTY_FEATURED_ITEM;
 
   const [activeModalDeal, setActiveModalDeal] = useState<Deal | null>(null);
-  const [commandOpen, setCommandOpen] = useState<boolean>(false);
 
-  // Sync dark mode class on <html> and persist in localStorage
+  // Keep relative verification labels fresh while the tab remains open
+  useEffect(() => {
+    const refreshLabels = () => {
+      const now = Date.now();
+      setDeals((prev) => {
+        let changed = false;
+        const next = prev.map((deal) => {
+          const nextLabel = formatVerifiedAgo(deal.verifiedTimestamp, deal.verifiedAgo, now);
+          if (nextLabel === deal.verifiedAgo) return deal;
+          changed = true;
+          return { ...deal, verifiedAgo: nextLabel };
+        });
+        return changed ? next : prev;
+      });
+      setActiveModalDeal((prev) => {
+        if (!prev) return prev;
+        const nextLabel = formatVerifiedAgo(prev.verifiedTimestamp, prev.verifiedAgo, now);
+        return nextLabel === prev.verifiedAgo ? prev : { ...prev, verifiedAgo: nextLabel };
+      });
+    };
+
+    const intervalId = window.setInterval(refreshLabels, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, []);
+  const [commandOpen, setCommandOpen] = useState<boolean>(false);
+  const [isInitialHydrating, setIsInitialHydrating] = useState<boolean>(true);
+
+  // Apply hydrated state from Supabase directly
+  const applyHydratedSiteData = useCallback((hydrated: HydratedSiteData) => {
+    setDeals(hydrated.deals || []);
+    setBrands(hydrated.brands || []);
+    setCategories(hydrated.categories || []);
+    setPerks(hydrated.perks || []);
+    setArticles(hydrated.articles || []);
+    setTopBanner(hydrated.topBanner || EMPTY_BANNER);
+    setFeaturedItems(hydrated.featuredItems || []);
+    setSearchWords(hydrated.searchWords || []);
+    setSeoConfigs(hydrated.seoConfigs || {});
+  }, []);
+
+  // Hydrate entire website strictly from Supabase on startup & subscribe to realtime table updates
+  useEffect(() => {
+    let cancelled = false;
+    fetchFullWebsiteStateFromSupabase()
+      .then((hydrated) => {
+        if (cancelled || !hydrated.tablesReady) return;
+        applyHydratedSiteData(hydrated);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsInitialHydrating(false);
+        }
+      });
+
+    const channel = supabase
+      .channel('couponify-realtime-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'deals' },
+        (payload) => {
+          if (cancelled) return;
+          if (payload.eventType === 'DELETE' && payload.old?.id) {
+            setDeals((prev) => prev.filter((d) => d.id !== payload.old.id));
+            return;
+          }
+          if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
+            const incoming = rowToDeal(payload.new);
+            setDeals((prev) => {
+              const exists = prev.some((d) => d.id === incoming.id);
+              return exists
+                ? prev.map((d) => (d.id === incoming.id ? incoming : d))
+                : [incoming, ...prev];
+            });
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'brands' },
+        () => {
+          fetchFullWebsiteStateFromSupabase().then((updated) => {
+            if (!cancelled && updated.tablesReady) {
+              applyHydratedSiteData(updated);
+            }
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'categories' },
+        () => {
+          fetchFullWebsiteStateFromSupabase().then((updated) => {
+            if (!cancelled && updated.tablesReady) {
+              applyHydratedSiteData(updated);
+            }
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'site_settings' },
+        () => {
+          fetchFullWebsiteStateFromSupabase().then((updated) => {
+            if (!cancelled && updated.tablesReady) {
+              applyHydratedSiteData(updated);
+            }
+          });
+        }
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      supabase.removeChannel(channel);
+    };
+  }, [applyHydratedSiteData]);
+
+  // Sync dark mode class on <html> and persist UI preference
   useEffect(() => {
     const root = document.documentElement;
     if (darkMode) {
@@ -197,15 +284,14 @@ export default function App() {
   }, [darkMode]);
 
   const handleToggleDarkMode = () => {
-    // 1. Inject temporary <style> element disabling all transitions during toggle
     const styleEl = document.createElement('style');
     styleEl.setAttribute('data-theme-transition-lock', 'true');
-    styleEl.textContent = '*, *::before, *::after { -webkit-transition: none !important; -moz-transition: none !important; -o-transition: none !important; -ms-transition: none !important; transition: none !important; }';
+    styleEl.textContent =
+      '*, *::before, *::after { -webkit-transition: none !important; -moz-transition: none !important; -o-transition: none !important; -ms-transition: none !important; transition: none !important; }';
     document.head.appendChild(styleEl);
 
     const nextMode = !darkMode;
 
-    // 2. Synchronous root <html> class and localStorage updates
     const root = document.documentElement;
     if (nextMode) {
       root.classList.add('dark');
@@ -219,17 +305,14 @@ export default function App() {
       } catch {}
     }
 
-    // 3. Synchronous React state update via flushSync so Tailwind dark: classes and React render simultaneously
     flushSync(() => {
       setDarkMode(nextMode);
     });
 
-    // 4. Force browser reflow so all layout and colors calculate synchronously under transition: none
     if (document.body) {
       window.getComputedStyle(document.body).opacity;
     }
 
-    // 5. Remove the temporary style tag after double requestAnimationFrame so normal hover/focus transitions work
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         if (styleEl.parentNode) {
@@ -238,13 +321,6 @@ export default function App() {
       });
     });
   };
-
-  // Persist deals to localStorage when updated
-  useEffect(() => {
-    try {
-      localStorage.setItem('couponify_deals', JSON.stringify(deals));
-    } catch {}
-  }, [deals]);
 
   // Listen for browser back/forward navigation
   useEffect(() => {
@@ -270,14 +346,13 @@ export default function App() {
     document.body.scrollTop = 0;
   };
 
-  // Instant scroll-to-top on route change like a normal website
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     document.documentElement.scrollTop = 0;
     document.body.scrollTop = 0;
   }, [currentPath]);
 
-  // Synchronize document <title>, <meta description>, and OpenGraph / Twitter tags dynamically based on route and admin SEO config
+  // Synchronize document <title>, <meta description>, and OpenGraph / Twitter tags from DB SEO config
   useEffect(() => {
     const [path] = currentPath.split('?');
     let configKey = 'home';
@@ -289,14 +364,13 @@ export default function App() {
     else if (path === '/alerts') configKey = 'alerts';
     else if (path === '/search') configKey = 'search';
 
-    const currentSeo = seoConfigs[configKey] || seoConfigs['home'] || DEFAULT_SEO_CONFIGS['home'];
+    const currentSeo = seoConfigs[configKey] || seoConfigs['home'];
+    if (!currentSeo) return;
 
-    // Update document title
     if (currentSeo.title) {
       document.title = currentSeo.title;
     }
 
-    // Helper to set or create meta tags
     const setMetaTag = (attribute: 'name' | 'property', key: string, content: string) => {
       let el = document.querySelector(`meta[${attribute}="${key}"]`) as HTMLMetaElement | null;
       if (!el) {
@@ -330,11 +404,46 @@ export default function App() {
   }, [currentPath, seoConfigs]);
 
   const handleIncrementClick = (dealId: string) => {
+    const today = getTodayUtcDateString();
+    let updatedSnapshot: Deal | null = null;
+
     setDeals((prev) =>
-      prev.map((d) =>
-        d.id === dealId ? { ...d, clicks: d.clicks + 1, views: d.views + 1 } : d
-      )
+      prev.map((d) => {
+        if (d.id === dealId) {
+          const nextDailyClicks = getEffectiveDailyClicks(d) + 1;
+          const nextDeal: Deal = {
+            ...d,
+            clicks: (d.clicks || 0) + 1,
+            views: (d.views || 0) + 1,
+            dailyClicks: nextDailyClicks,
+            dailyClicksDate: today,
+          };
+          nextDeal.trendingScore = calculateDealTrendingScore(nextDeal);
+          updatedSnapshot = nextDeal;
+          return nextDeal;
+        }
+        return d;
+      })
     );
+
+    if (updatedSnapshot) {
+      incrementDealEngagementInSupabase(updatedSnapshot).then((serverDeal) => {
+        if (!serverDeal) return;
+        setDeals((prev) =>
+          prev.map((d) =>
+            d.id === serverDeal.id
+              ? {
+                  ...serverDeal,
+                  clicks: Math.max(serverDeal.clicks || 0, d.clicks || 0),
+                  views: Math.max(serverDeal.views || 0, d.views || 0),
+                  dailyClicks: Math.max(serverDeal.dailyClicks || 0, d.dailyClicks || 0),
+                  trendingScore: Math.max(serverDeal.trendingScore || 0, d.trendingScore || 0),
+                }
+              : d
+          )
+        );
+      });
+    }
   };
 
   const handleRevealDeal = (deal: Deal) => {
@@ -344,62 +453,102 @@ export default function App() {
 
   // Deal Management Handlers
   const handleAddDeal = (newDeal: Deal) => {
-    setDeals((prev) => [newDeal, ...prev]);
+    const verifiedTimestamp = normalizeTimestampMs(newDeal.verifiedTimestamp);
+    const normalizedDeal: Deal = {
+      ...newDeal,
+      verifiedTimestamp,
+      verifiedAgo: formatVerifiedAgo(verifiedTimestamp, newDeal.verifiedAgo),
+    };
+    setDeals((prev) => [normalizedDeal, ...prev]);
+    upsertDealToSupabase(normalizedDeal);
   };
 
   const handleUpdateDeal = (updatedDeal: Deal) => {
-    setDeals((prev) => prev.map((d) => (d.id === updatedDeal.id ? updatedDeal : d)));
+    const verifiedTimestamp = normalizeTimestampMs(updatedDeal.verifiedTimestamp);
+    const normalizedDeal: Deal = {
+      ...updatedDeal,
+      verifiedTimestamp,
+      verifiedAgo: formatVerifiedAgo(verifiedTimestamp, updatedDeal.verifiedAgo),
+    };
+    setDeals((prev) => prev.map((d) => (d.id === normalizedDeal.id ? normalizedDeal : d)));
+    upsertDealToSupabase(normalizedDeal);
   };
 
   const handleDeleteDeal = (dealId: string) => {
     setDeals((prev) => prev.filter((d) => d.id !== dealId));
+    deleteDealFromSupabase(dealId);
   };
 
   // Brand Management Handlers
-  const handleAddBrand = (newBrand: (typeof BRANDS)[0]) => {
+  const handleAddBrand = (newBrand: Brand) => {
     setBrands((prev) => [newBrand, ...prev]);
+    upsertBrandToSupabase(newBrand);
   };
 
-  const handleUpdateBrand = (updatedBrand: (typeof BRANDS)[0]) => {
+  const handleUpdateBrand = (updatedBrand: Brand) => {
     setBrands((prev) => prev.map((b) => (b.slug === updatedBrand.slug ? updatedBrand : b)));
+    upsertBrandToSupabase(updatedBrand);
   };
 
   const handleDeleteBrand = (brandSlug: string) => {
     setBrands((prev) => prev.filter((b) => b.slug !== brandSlug));
+    deleteBrandFromSupabase(brandSlug);
+  };
+
+  // Category Management Handlers
+  const handleAddCategory = (newCategory: Category) => {
+    setCategories((prev) => {
+      const exists = prev.some((c) => c.slug === newCategory.slug);
+      return exists
+        ? prev.map((c) => (c.slug === newCategory.slug ? newCategory : c))
+        : [...prev, newCategory];
+    });
+    upsertCategoryToSupabase(newCategory);
+  };
+
+  const handleUpdateCategory = (updatedCategory: Category) => {
+    setCategories((prev) =>
+      prev.map((c) => (c.slug === updatedCategory.slug ? updatedCategory : c))
+    );
+    upsertCategoryToSupabase(updatedCategory);
+  };
+
+  const handleDeleteCategory = (categorySlug: string) => {
+    setCategories((prev) => prev.filter((c) => c.slug !== categorySlug));
+    deleteCategoryFromSupabase(categorySlug);
+  };
+
+  const handleRestoreDefaultCategories = async () => {
+    const restored = await restoreDefaultCategoriesInSupabase();
+    setCategories((prev) => {
+      const existingMap = new Map<string, Category>(prev.map((c) => [c.slug, c]));
+      for (const def of restored) {
+        if (!existingMap.has(def.slug)) {
+          existingMap.set(def.slug, def);
+        }
+      }
+      return Array.from(existingMap.values());
+    });
   };
 
   // Top Banner Management Handlers
   const handleUpdateTopBanner = (newBanner: TopBannerConfig) => {
     setTopBanner(newBanner);
-    try {
-      localStorage.setItem('couponify_top_banner', JSON.stringify(newBanner));
-    } catch {}
+    upsertSiteSettingToSupabase('top_banner', newBanner);
   };
 
   // Featured Items Management Handlers
   const handleUpdateFeaturedItems = (newItems: FeaturedItemConfig[]) => {
     setFeaturedItems(newItems);
-    try {
-      localStorage.setItem('couponify_featured_items', JSON.stringify(newItems));
-      if (newItems.length > 0) {
-        localStorage.setItem('couponify_featured_item', JSON.stringify(newItems[0]));
-      }
-    } catch {}
+    upsertSiteSettingToSupabase('featured_items', newItems);
   };
 
   const handleUpdateFeaturedItem = (newItem: FeaturedItemConfig) => {
     setFeaturedItems((prev) => {
       const idx = prev.findIndex((i) => i.id === newItem.id);
-      let updated: FeaturedItemConfig[];
-      if (idx >= 0) {
-        updated = prev.map((item, i) => (i === idx ? newItem : item));
-      } else {
-        updated = [newItem, ...prev];
-      }
-      try {
-        localStorage.setItem('couponify_featured_items', JSON.stringify(updated));
-        localStorage.setItem('couponify_featured_item', JSON.stringify(newItem));
-      } catch {}
+      const updated =
+        idx >= 0 ? prev.map((item, i) => (i === idx ? newItem : item)) : [newItem, ...prev];
+      upsertSiteSettingToSupabase('featured_items', updated);
       return updated;
     });
   };
@@ -411,12 +560,9 @@ export default function App() {
         ? prev.map((a) => ({ ...a, isFeatured: false }))
         : prev;
       const filtered = base.filter((a) => a.slug !== newArticle.slug);
-      const updated = [newArticle, ...filtered];
-      try {
-        localStorage.setItem('couponify_articles', JSON.stringify(updated));
-      } catch {}
-      return updated;
+      return [newArticle, ...filtered];
     });
+    upsertArticleToSupabase(newArticle);
   };
 
   const handleUpdateArticle = (updatedArticle: BlogArticle, originalSlug?: string) => {
@@ -426,60 +572,42 @@ export default function App() {
         ? prev.map((a) => (a.slug === targetSlug ? a : { ...a, isFeatured: false }))
         : prev;
       const exists = base.some((a) => a.slug === targetSlug);
-      const updated = exists
+      return exists
         ? base.map((a) => (a.slug === targetSlug ? updatedArticle : a))
         : [updatedArticle, ...base];
-      try {
-        localStorage.setItem('couponify_articles', JSON.stringify(updated));
-      } catch {}
-      return updated;
     });
+    upsertArticleToSupabase(updatedArticle, originalSlug);
   };
 
   const handleDeleteArticle = (articleSlug: string) => {
-    setArticles((prev) => {
-      const updated = prev.filter((a) => a.slug !== articleSlug);
-      try {
-        localStorage.setItem('couponify_articles', JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
+    setArticles((prev) => prev.filter((a) => a.slug !== articleSlug));
+    deleteArticleFromSupabase(articleSlug);
   };
 
   // Search Words Management Handlers
   const handleUpdateSearchWords = (newWords: string[]) => {
     setSearchWords(newWords);
-    try {
-      localStorage.setItem('couponify_search_words', JSON.stringify(newWords));
-    } catch {}
+    upsertSiteSettingToSupabase('search_words', newWords);
   };
 
   // SEO Configurations Management Handlers
   const handleUpdateSeoConfigs = (newConfigs: SeoConfigMap) => {
     setSeoConfigs(newConfigs);
-    try {
-      localStorage.setItem('couponify_seo_configs', JSON.stringify(newConfigs));
-    } catch {}
+    upsertSiteSettingToSupabase('seo_configs', newConfigs);
   };
 
+  // Refresh state directly from Supabase
   const handleResetAllData = () => {
-    setDeals(INITIAL_DEALS);
-    setBrands(BRANDS);
-    setTopBanner(DEFAULT_TOP_BANNER);
-    setFeaturedItems(DEFAULT_FEATURED_ITEMS);
-    setArticles(BLOG_ARTICLES);
-    setSearchWords(DEFAULT_VIEWFLIPPER_WORDS);
-    setSeoConfigs(DEFAULT_SEO_CONFIGS);
-    try {
-      localStorage.removeItem('couponify_deals');
-      localStorage.removeItem('couponify_brands');
-      localStorage.removeItem('couponify_top_banner');
-      localStorage.removeItem('couponify_featured_item');
-      localStorage.removeItem('couponify_featured_items');
-      localStorage.removeItem('couponify_articles');
-      localStorage.removeItem('couponify_search_words');
-      localStorage.removeItem('couponify_seo_configs');
-    } catch {}
+    setIsInitialHydrating(true);
+    fetchFullWebsiteStateFromSupabase()
+      .then((hydrated) => {
+        if (hydrated.tablesReady) {
+          applyHydratedSiteData(hydrated);
+        }
+      })
+      .finally(() => {
+        setIsInitialHydrating(false);
+      });
   };
 
   // Parse path & query
@@ -493,7 +621,7 @@ export default function App() {
         <SearchPage
           deals={deals}
           brands={brands}
-          categories={CATEGORIES}
+          categories={categories}
           initialQuery={searchParam}
           onNavigate={handleNavigate}
           onRevealDeal={handleRevealDeal}
@@ -506,7 +634,7 @@ export default function App() {
       return (
         <RecentAlertsPage
           deals={deals}
-          categories={CATEGORIES}
+          categories={categories}
           brands={brands}
           onNavigate={handleNavigate}
           onRevealDeal={handleRevealDeal}
@@ -519,7 +647,7 @@ export default function App() {
       return (
         <HomePage
           deals={deals}
-          categories={CATEGORIES}
+          categories={categories}
           brands={brands}
           onNavigate={handleNavigate}
           onRevealDeal={handleRevealDeal}
@@ -534,7 +662,7 @@ export default function App() {
     // Page 2: Standalone Deal Detail Page (/deals/[slug])
     if (cleanPath.startsWith('/deals/')) {
       const slug = cleanPath.replace('/deals/', '');
-      const deal = deals.find((d) => d.slug === slug) || deals[0];
+      const deal = deals.find((d) => d.slug === slug);
       return (
         <DealDetailPage
           deal={deal}
@@ -550,8 +678,9 @@ export default function App() {
     if (cleanPath === '/brands') {
       return (
         <BrandsDirectoryPage
-          brands={BRANDS}
-          categories={CATEGORIES}
+          brands={brands}
+          categories={categories}
+          deals={deals}
           onNavigate={handleNavigate}
         />
       );
@@ -560,12 +689,14 @@ export default function App() {
     // Page 4: Standalone Brand Detail Page (/brands/[slug])
     if (cleanPath.startsWith('/brands/')) {
       const slug = cleanPath.replace('/brands/', '');
-      const brand = BRANDS.find((b) => b.slug === slug) || BRANDS[0];
+      const brand = brands.find((b) => b.slug === slug);
+      const brandDeals = brand ? deals.filter((d) => d.brandSlug === brand.slug) : [];
       return (
         <BrandDetailPage
           brand={brand}
-          allBrands={BRANDS}
-          deals={deals}
+          allBrands={brands}
+          brandDeals={brandDeals}
+          deals={brandDeals}
           onNavigate={handleNavigate}
           onRevealDeal={handleRevealDeal}
         />
@@ -576,8 +707,9 @@ export default function App() {
     if (cleanPath === '/categories') {
       return (
         <CategoriesDirectoryPage
-          categories={CATEGORIES}
-          brands={BRANDS}
+          categories={categories}
+          brands={brands}
+          deals={deals}
           onNavigate={handleNavigate}
         />
       );
@@ -586,11 +718,13 @@ export default function App() {
     // Page 6: Standalone Category Detail Page (/categories/[slug])
     if (cleanPath.startsWith('/categories/')) {
       const slug = cleanPath.replace('/categories/', '');
-      const category = CATEGORIES.find((c) => c.slug === slug) || CATEGORIES[0];
+      const category = categories.find((c) => c.slug === slug);
+      const categoryDeals = category ? deals.filter((d) => d.categorySlug === category.slug) : [];
       return (
         <CategoryDetailPage
           category={category}
-          deals={deals}
+          categoryDeals={categoryDeals}
+          deals={categoryDeals}
           onNavigate={handleNavigate}
           onRevealDeal={handleRevealDeal}
         />
@@ -601,7 +735,7 @@ export default function App() {
     if (cleanPath === '/packs' || cleanPath === '/perks') {
       return (
         <PerksPage
-          perks={PERKS_DATA}
+          perks={perks}
           deals={deals}
           onNavigate={handleNavigate}
           onRevealDeal={handleRevealDeal}
@@ -633,9 +767,8 @@ export default function App() {
           : 'submit';
       return (
         <SubmitAndAdvertisePage
-          categories={CATEGORIES}
+          categories={categories}
           initialTab={initialTab}
-          onAddDeal={handleAddDeal}
           onNavigate={handleNavigate}
           onRevealDeal={handleRevealDeal}
         />
@@ -673,129 +806,195 @@ export default function App() {
       );
     }
 
-    // Page 15: Admin Management Panel (/admin)
-    if (cleanPath === '/admin') {
-      return (
-        <AdminPanelPage
-          deals={deals}
-          brands={brands}
-          categories={CATEGORIES}
-          perks={PERKS_DATA}
-          articles={articles}
-          onAddDeal={handleAddDeal}
-          onUpdateDeal={handleUpdateDeal}
-          onDeleteDeal={handleDeleteDeal}
-          onAddBrand={handleAddBrand}
-          onUpdateBrand={handleUpdateBrand}
-          onDeleteBrand={handleDeleteBrand}
-          onAddArticle={handleAddArticle}
-          onUpdateArticle={handleUpdateArticle}
-          onDeleteArticle={handleDeleteArticle}
-          searchWords={searchWords}
-          onUpdateSearchWords={handleUpdateSearchWords}
-          seoConfigs={seoConfigs}
-          onUpdateSeoConfigs={handleUpdateSeoConfigs}
-          onResetAllData={handleResetAllData}
-          onNavigate={handleNavigate}
-          topBanner={topBanner}
-          onUpdateTopBanner={handleUpdateTopBanner}
-          featuredItem={featuredItem}
-          featuredItems={featuredItems}
-          onUpdateFeaturedItem={handleUpdateFeaturedItem}
-          onUpdateFeaturedItems={handleUpdateFeaturedItems}
-        />
-      );
-    }
+    // Pages 15-19: Protected Admin Management Routes (/admin and /admin/*)
+    if (cleanPath === '/admin' || cleanPath.startsWith('/admin/')) {
+      let adminView: React.ReactNode = null;
 
-    // Page 16: Dedicated Add New Deal Page (/admin/deals/new or /admin/new-deal)
-    if (cleanPath === '/admin/deals/new' || cleanPath === '/admin/new-deal') {
-      return (
-        <AdminDealEditorPage
-          deals={deals}
-          brands={brands}
-          categories={CATEGORIES}
-          onAddDeal={handleAddDeal}
-          onUpdateDeal={handleUpdateDeal}
-          onNavigate={handleNavigate}
-        />
-      );
-    }
+      if (cleanPath === '/admin') {
+        adminView = (
+          <AdminPanelPage
+            deals={deals}
+            brands={brands}
+            categories={categories}
+            perks={perks}
+            articles={articles}
+            onAddDeal={handleAddDeal}
+            onUpdateDeal={handleUpdateDeal}
+            onDeleteDeal={handleDeleteDeal}
+            onAddBrand={handleAddBrand}
+            onUpdateBrand={handleUpdateBrand}
+            onDeleteBrand={handleDeleteBrand}
+            onAddCategory={handleAddCategory}
+            onUpdateCategory={handleUpdateCategory}
+            onDeleteCategory={handleDeleteCategory}
+            onRestoreDefaultCategories={handleRestoreDefaultCategories}
+            onAddArticle={handleAddArticle}
+            onUpdateArticle={handleUpdateArticle}
+            onDeleteArticle={handleDeleteArticle}
+            searchWords={searchWords}
+            onUpdateSearchWords={handleUpdateSearchWords}
+            seoConfigs={seoConfigs}
+            onUpdateSeoConfigs={handleUpdateSeoConfigs}
+            onResetAllData={handleResetAllData}
+            onNavigate={handleNavigate}
+            topBanner={topBanner}
+            onUpdateTopBanner={handleUpdateTopBanner}
+            featuredItem={featuredItem}
+            featuredItems={featuredItems}
+            onUpdateFeaturedItem={handleUpdateFeaturedItem}
+            onUpdateFeaturedItems={handleUpdateFeaturedItems}
+          />
+        );
+      } else if (cleanPath === '/admin/deals/new' || cleanPath === '/admin/new-deal') {
+        adminView = (
+          <AdminDealEditorPage
+            deals={deals}
+            brands={brands}
+            categories={categories}
+            onAddDeal={handleAddDeal}
+            onUpdateDeal={handleUpdateDeal}
+            onAddBrand={handleAddBrand}
+            onUpdateBrand={handleUpdateBrand}
+            onNavigate={handleNavigate}
+          />
+        );
+      } else if (
+        cleanPath.startsWith('/admin/deals/edit/') ||
+        cleanPath.startsWith('/admin/edit-deal/')
+      ) {
+        const dealId = cleanPath.startsWith('/admin/deals/edit/')
+          ? cleanPath.replace('/admin/deals/edit/', '')
+          : cleanPath.replace('/admin/edit-deal/', '');
+        adminView = (
+          <AdminDealEditorPage
+            dealId={dealId}
+            deals={deals}
+            brands={brands}
+            categories={categories}
+            onAddDeal={handleAddDeal}
+            onUpdateDeal={handleUpdateDeal}
+            onAddBrand={handleAddBrand}
+            onUpdateBrand={handleUpdateBrand}
+            onNavigate={handleNavigate}
+          />
+        );
+      } else if (cleanPath === '/admin/blogs/new' || cleanPath === '/admin/new-blog') {
+        adminView = (
+          <AdminBlogEditorPage
+            articles={articles}
+            deals={deals}
+            onAddArticle={handleAddArticle}
+            onUpdateArticle={handleUpdateArticle}
+            onNavigate={handleNavigate}
+          />
+        );
+      } else if (
+        cleanPath.startsWith('/admin/blogs/edit/') ||
+        cleanPath.startsWith('/admin/edit-blog/')
+      ) {
+        const articleSlug = cleanPath.startsWith('/admin/blogs/edit/')
+          ? cleanPath.replace('/admin/blogs/edit/', '')
+          : cleanPath.replace('/admin/edit-blog/', '');
+        adminView = (
+          <AdminBlogEditorPage
+            articleSlug={articleSlug}
+            articles={articles}
+            deals={deals}
+            onAddArticle={handleAddArticle}
+            onUpdateArticle={handleUpdateArticle}
+            onNavigate={handleNavigate}
+          />
+        );
+      } else {
+        adminView = (
+          <div className="w-full max-w-2xl mx-auto px-4 py-20 text-center space-y-4">
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-50">
+              Admin page not found
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              The admin section you requested doesn&apos;t exist.
+            </p>
+            <button
+              type="button"
+              onClick={() => handleNavigate('/admin')}
+              className="h-10 px-5 rounded-xl bg-[#1565FF] hover:bg-blue-700 text-white text-sm font-semibold transition-colors cursor-pointer"
+            >
+              Go to Admin Dashboard
+            </button>
+          </div>
+        );
+      }
 
-    // Page 17: Dedicated Edit Deal Page (/admin/deals/edit/[id] or /admin/edit-deal/[id])
-    if (cleanPath.startsWith('/admin/deals/edit/') || cleanPath.startsWith('/admin/edit-deal/')) {
-      const dealId = cleanPath.startsWith('/admin/deals/edit/')
-        ? cleanPath.replace('/admin/deals/edit/', '')
-        : cleanPath.replace('/admin/edit-deal/', '');
       return (
-        <AdminDealEditorPage
-          dealId={dealId}
-          deals={deals}
-          brands={brands}
-          categories={CATEGORIES}
-          onAddDeal={handleAddDeal}
-          onUpdateDeal={handleUpdateDeal}
-          onNavigate={handleNavigate}
-        />
-      );
-    }
-
-    // Page 18: Dedicated Add New Blog Article Page (/admin/blogs/new or /admin/new-blog)
-    if (cleanPath === '/admin/blogs/new' || cleanPath === '/admin/new-blog') {
-      return (
-        <AdminBlogEditorPage
-          articles={articles}
-          deals={deals}
-          onAddArticle={handleAddArticle}
-          onUpdateArticle={handleUpdateArticle}
-          onNavigate={handleNavigate}
-        />
-      );
-    }
-
-    // Page 19: Dedicated Edit Blog Article Page (/admin/blogs/edit/[slug] or /admin/edit-blog/[slug])
-    if (cleanPath.startsWith('/admin/blogs/edit/') || cleanPath.startsWith('/admin/edit-blog/')) {
-      const articleSlug = cleanPath.startsWith('/admin/blogs/edit/')
-        ? cleanPath.replace('/admin/blogs/edit/', '')
-        : cleanPath.replace('/admin/edit-blog/', '');
-      return (
-        <AdminBlogEditorPage
-          articleSlug={articleSlug}
-          articles={articles}
-          deals={deals}
-          onAddArticle={handleAddArticle}
-          onUpdateArticle={handleUpdateArticle}
-          onNavigate={handleNavigate}
-        />
+        <AdminAuthGate
+          token={adminToken}
+          onTokenChange={setAdminToken}
+          navigate={handleNavigate}
+        >
+          {adminView}
+        </AdminAuthGate>
       );
     }
 
     return (
-      <HomePage
-        deals={deals}
-        categories={CATEGORIES}
-        brands={brands}
-        onNavigate={handleNavigate}
-        onRevealDeal={handleRevealDeal}
-        onOpenCommandPalette={() => handleNavigate('/search')}
-        featuredItem={featuredItem}
-        featuredItems={featuredItems}
-        searchWords={searchWords}
-      />
+      <div className="w-full max-w-2xl mx-auto px-4 sm:px-6 py-24 text-center space-y-5">
+        <p className="text-xs font-bold uppercase tracking-widest text-[#1565FF]">
+          Error 404
+        </p>
+        <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          Page not found
+        </h1>
+        <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+          The link you followed may be broken or the page may have moved. Try browsing verified SaaS deals below.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => handleNavigate('/')}
+            className="h-10 px-5 rounded-xl bg-[#1565FF] hover:bg-blue-700 text-white text-sm font-semibold transition-colors cursor-pointer"
+          >
+            Back to Homepage
+          </button>
+          <button
+            type="button"
+            onClick={() => handleNavigate('/brands')}
+            className="h-10 px-5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold transition-colors cursor-pointer"
+          >
+            Browse Brands
+          </button>
+          <button
+            type="button"
+            onClick={() => handleNavigate('/categories')}
+            className="h-10 px-5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold transition-colors cursor-pointer"
+          >
+            Categories
+          </button>
+          <button
+            type="button"
+            onClick={() => handleNavigate('/search')}
+            className="h-10 px-5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold transition-colors cursor-pointer"
+          >
+            Search Deals
+          </button>
+        </div>
+      </div>
     );
   };
 
   return (
     <CustomPopupProvider>
       <SavedDealsProvider>
-        <DealsLoadingProvider>
+        <DealsLoadingProvider isHydrating={isInitialHydrating}>
           <LayoutShell
             currentPath={cleanPath}
             onNavigate={handleNavigate}
             darkMode={darkMode}
             onToggleDarkMode={handleToggleDarkMode}
+            christmasMode={christmasMode}
+            onToggleChristmasMode={handleToggleChristmasMode}
             deals={deals}
             brands={brands}
-            categories={CATEGORIES}
+            categories={categories}
             articles={articles}
             activeModalDeal={activeModalDeal}
             onCloseModalDeal={() => setActiveModalDeal(null)}

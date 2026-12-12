@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { sanitizeExternalUrl } from '../utils/url';
 import {
   Sparkles,
   Star,
@@ -48,16 +49,30 @@ import {
 import { BrandLogo } from '../components/BrandLogo';
 import { CategoryBadge } from '../components/CategoryBadge';
 import { DealCard } from '../components/DealCard';
-import { DealGridSkeleton } from '../components/DealGridSkeleton';
+import {
+  DealGridSkeleton,
+  FeaturedSpotlightSkeleton,
+  PopularBrandsSkeleton,
+  DealDetailSkeleton,
+} from '../components/DealGridSkeleton';
 import { useDealsLoading } from '../context/DealsLoadingContext';
 import { useSavedDeals } from '../context/SavedDealsContext';
+import {
+  formatVerifiedAgo,
+  formatVerifiedExactDate,
+  formatVerifiedLabel,
+  toIsoTimestamp,
+} from '../utils/time';
 import { useIntersectionObserver } from '../hooks/useIntersectionObserver';
 import {
   dealGridContainerVariants,
   dealCardItemVariants,
   springTransition,
 } from '../utils/motionVariants';
-import { Deal, Category, Brand, FeaturedItemConfig, hasCouponCode } from '../data/mockData';
+import { Deal, Category, Brand, FeaturedItemConfig, hasCouponCode } from '../types';
+import { subscribeNewsletterInSupabase } from '../lib/supabaseService';
+import { submitToFormspree } from '../lib/formspree';
+import { rankPopularBrands, rankTrendingDeals } from '../utils/ranking';
 
 export function getDealTypeHashtag(dealType?: Deal['dealType']): string {
   if (dealType === 'Free Credits') return '#Credits';
@@ -102,13 +117,15 @@ export const HomePage: React.FC<HomePageProps> = ({
 }) => {
   const [currentPage, setCurrentPage] = useState(1);
   const [newsletterSubscribed, setNewsletterSubscribed] = useState(false);
+  const [newsletterSubmitting, setNewsletterSubmitting] = useState(false);
+  const [newsletterError, setNewsletterError] = useState<string | null>(null);
   const [newsletterEmail, setNewsletterEmail] = useState('');
   const [selectedCategoryChip, setSelectedCategoryChip] = useState('all');
   const [recentlyVerifiedTab, setRecentlyVerifiedTab] = useState<'latest' | 'updated' | 'popular'>('latest');
   const [blackFridayTab, setBlackFridayTab] = useState<'all' | 'highest' | 'ai-cloud' | 'dev-tools'>('all');
 
   // Global Skeleton Loading State Integration
-  const { isSectionLoading, triggerLazyFetch } = useDealsLoading();
+  const { isGlobalLoading, isSectionLoading, triggerLazyFetch } = useDealsLoading();
 
   // Home Page Deal Sections Pagination States
   const [verifiedPage, setVerifiedPage] = useState(1);
@@ -139,17 +156,10 @@ export const HomePage: React.FC<HomePageProps> = ({
     triggerLazyFetch('black-friday', 260);
   }, [blackFridayTab, triggerLazyFetch]);
 
-  // Viewflipper animation words for search placeholder (from admin state or defaults)
+  // Viewflipper animation words for search placeholder from Supabase
   const searchFlipperWords = useMemo(() => {
     if (searchWords && searchWords.length > 0) return searchWords;
-    return [
-      'namecheap discounts',
-      'substore discounts',
-      'Google ai pro',
-      'ChatGPT Plus discount',
-      'Vultr cloud credits',
-      'Canva Pro promo codes',
-    ];
+    return ['verified SaaS deals & promo codes'];
   }, [searchWords]);
   const [searchFlipperIndex, setSearchFlipperIndex] = useState(0);
 
@@ -158,6 +168,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     if (searchFlipperIndex >= searchFlipperWords.length) {
       setSearchFlipperIndex(0);
     }
+    if (searchFlipperWords.length <= 1) return;
     const timer = setInterval(() => {
       setSearchFlipperIndex((prev) => (prev + 1) % searchFlipperWords.length);
     }, 2600);
@@ -229,50 +240,107 @@ export const HomePage: React.FC<HomePageProps> = ({
     setCurrentFeaturedIndex(idx);
   };
 
-  // Popular Brands List
-  const popularBrandsList = [
-    { name: 'Google Workspace', slug: 'google-workspace' },
-    { name: 'OpenArt', slug: 'openart' },
-    { name: 'Higgsfield', slug: 'higgsfield' },
-    { name: 'Blink.new', slug: 'blink' },
-    { name: 'PixVerse AI', slug: 'pixverse' },
-    { name: 'UpCloud', slug: 'upcloud' },
-    { name: 'Cloudways', slug: 'cloudways' },
-  ];
+  // Popular Brands List ranked by Popularity Score (Pinned rank -> Popular flag -> Live Engagement)
+  const popularBrandsList = useMemo(() => {
+    if (brands.length > 0) {
+      return rankPopularBrands(brands, deals)
+        .slice(0, 12)
+        .map((b) => ({
+          name: b.name,
+          slug: b.slug,
+          logoUrl: b.logoUrl,
+          initials: b.initials,
+          colorClass: b.colorClass,
+          isPopular: b.isPopular,
+          liveDealsCount: b.liveDealsCount,
+        }));
+    }
+    const grouped = new Map<
+      string,
+      {
+        name: string;
+        slug: string;
+        logoUrl?: string;
+        initials?: string;
+        colorClass?: string;
+        clicks: number;
+        views: number;
+        count: number;
+      }
+    >();
+    for (const d of deals) {
+      if (!d.brandSlug) continue;
+      const prev = grouped.get(d.brandSlug) || {
+        name: d.brandName,
+        slug: d.brandSlug,
+        logoUrl: d.logoUrl,
+        initials: d.brandInitials,
+        colorClass: d.brandColor,
+        clicks: 0,
+        views: 0,
+        count: 0,
+      };
+      if (!prev.logoUrl && d.logoUrl) prev.logoUrl = d.logoUrl;
+      prev.clicks += d.clicks || 0;
+      prev.views += d.views || 0;
+      prev.count += 1;
+      grouped.set(d.brandSlug, prev);
+    }
+    return Array.from(grouped.values())
+      .sort((a, b) => b.clicks * 5 + b.views * 0.5 + b.count * 40 - (a.clicks * 5 + a.views * 0.5 + a.count * 40))
+      .slice(0, 12)
+      .map((item) => ({
+        name: item.name,
+        slug: item.slug,
+        logoUrl: item.logoUrl,
+        initials: item.initials,
+        colorClass: item.colorClass,
+        isPopular: false,
+        liveDealsCount: item.count,
+      }));
+  }, [brands, deals]);
 
-  const googleWorkspaceDeal = deals.find((d) => d.brandSlug === 'google-workspace') || deals[0];
+  // Trending Deals ranked by Trending Score & Priority Rank
+  const trendingList = useMemo(() => rankTrendingDeals(deals), [deals]);
 
-  // Trending Deals
-  const openaiBiz = deals.find((d) => d.slug === 'chatgpt-business-discount-48-months' || d.id === 'deal-openai-business');
-  const openaiPlus = deals.find((d) => d.slug === 'chatgpt-plus-team-discount-save-300' || d.id === 'deal-openai-plus-team');
-  const otherTrending = deals.filter(
-    (d) => d.id !== 'deal-openai-business' && d.id !== 'deal-openai-plus-team' && d.isTrending
+  // Hot Deals (deals flagged in DB or titled as Hot Deal / Black Friday)
+  const blackFridayDeals = useMemo(
+    () =>
+      deals.filter(
+        (d) =>
+          Boolean(d.isBlackFriday) ||
+          d.title.toLowerCase().includes('black friday') ||
+          d.title.toLowerCase().includes('hot deal') ||
+          d.code.toUpperCase().startsWith('BF')
+      ),
+    [deals]
   );
 
-  const trendingList: Deal[] = [
-    ...(openaiBiz ? [openaiBiz] : []),
-    ...(openaiPlus ? [openaiPlus] : []),
-    ...otherTrending,
-  ];
-
-  // Black Friday Deals
-  const blackFridayDeals = deals.filter(
-    (d) => d.isBlackFriday || d.title.toLowerCase().includes('black friday') || d.code.startsWith('BF')
+  const sortedBlackFridayDeals = useMemo(
+    () =>
+      blackFridayDeals.filter((deal) => {
+        if (blackFridayTab === 'highest') {
+          return deal.discountPercent >= 60;
+        }
+        if (blackFridayTab === 'ai-cloud') {
+          return deal.categorySlug === 'ai-tools' || deal.categorySlug === 'cloud-hosting';
+        }
+        if (blackFridayTab === 'dev-tools') {
+          return deal.categorySlug === 'dev-tools' || deal.categorySlug === 'productivity';
+        }
+        return true;
+      }),
+    [blackFridayDeals, blackFridayTab]
   );
-  const effectiveBfDeals = blackFridayDeals.length > 0 ? blackFridayDeals : deals.filter(d => d.discountPercent >= 50);
 
-  const sortedBlackFridayDeals = effectiveBfDeals.filter((deal) => {
-    if (blackFridayTab === 'highest') {
-      return deal.discountPercent >= 60;
-    }
-    if (blackFridayTab === 'ai-cloud') {
-      return deal.categorySlug === 'ai-tools' || deal.categorySlug === 'cloud-hosting';
-    }
-    if (blackFridayTab === 'dev-tools') {
-      return deal.categorySlug === 'dev-tools' || deal.categorySlug === 'productivity';
-    }
-    return true;
-  });
+  // New Arrivals sorted newest first
+  const newArrivalsDeals = useMemo(
+    () =>
+      [...deals].sort(
+        (a, b) => (b.verifiedTimestamp || 0) - (a.verifiedTimestamp || 0)
+      ),
+    [deals]
+  );
 
   const filteredDeals = selectedCategoryChip === 'all'
     ? deals
@@ -287,13 +355,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     if (recentlyVerifiedTab === 'updated') {
       return b.views - a.views;
     }
-    const priorityOrder = ['deal-veed-referral', 'deal-vultr-300-credits', 'deal-gearup-booster-30'];
-    const indexA = priorityOrder.indexOf(a.id);
-    const indexB = priorityOrder.indexOf(b.id);
-    if (indexA !== -1 && indexB !== -1) return indexA - indexB;
-    if (indexA !== -1) return -1;
-    if (indexB !== -1) return 1;
-    return a.verifiedTimestamp - b.verifiedTimestamp;
+    return (b.verifiedTimestamp || 0) - (a.verifiedTimestamp || 0);
   });
 
   // Paginated Slices for HomePage Sections
@@ -304,8 +366,8 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const paginatedNewArrivals = useMemo(() => {
     const start = (newArrivalsPage - 1) * newArrivalsPageSize;
-    return deals.slice(start, start + newArrivalsPageSize);
-  }, [deals, newArrivalsPage, newArrivalsPageSize]);
+    return newArrivalsDeals.slice(start, start + newArrivalsPageSize);
+  }, [newArrivalsDeals, newArrivalsPage, newArrivalsPageSize]);
 
   const paginatedVerifiedDeals = useMemo(() => {
     const start = (verifiedPage - 1) * verifiedPageSize;
@@ -325,13 +387,18 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
 
         {/* Editorial Display Headline & Refined Curved Accent Underline */}
-        <div className="relative space-y-2 text-left">
+        <div className="relative space-y-2.5 text-left">
+          <p className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-bold uppercase tracking-[0.14em] text-[#1565FF] dark:text-blue-400">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span>AI-Powered Deal Discovery</span>
+          </p>
+
           <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-slate-900 dark:text-slate-50 leading-[1.12] sm:leading-[1.1]">
-            Couponify — Digital Deals,{' '}
+            Digital Deals,{' '}
             <span className="relative inline-block text-blue-600 dark:text-blue-400 pb-1 font-display">
               Sorted.
               <svg
-                className="absolute -bottom-0.5 left-0 w-full h-2.5 text-blue-600 dark:text-blue-400 pointer-events-none"
+                className="christmas-gold-stroke absolute -bottom-0.5 left-0 w-full h-2.5 text-blue-600 dark:text-blue-400 pointer-events-none"
                 viewBox="0 0 100 10"
                 fill="none"
                 preserveAspectRatio="none"
@@ -347,58 +414,52 @@ export const HomePage: React.FC<HomePageProps> = ({
           </h1>
 
           <p className="max-w-xl text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed font-normal">
-            The best digital discounts, developer credits, SaaS coupons, and student packs — hand-tested and verified daily by engineers.
+            The best digital discounts, developer credits, SaaS coupons, and student packs — hand-tested and verified daily.
           </p>
         </div>
 
-        {/* Elevated Search Bar (Mobile & Desktop Responsive) */}
-        <div className="relative mt-6 flex items-center w-full max-w-2xl">
+        {/* Hero Search Bar Trigger */}
+        <div className="mt-6 max-w-xl">
           <button
             type="button"
-            onClick={() => onNavigate('/search')}
-            className="w-full h-13 sm:h-14 pl-12 pr-3 sm:pr-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_4px_24px_rgb(0,0,0,0.04)] dark:shadow-none hover:border-blue-500/50 dark:hover:border-blue-500/50 hover:shadow-[0_8px_30px_rgb(59,130,246,0.08)] transition-all flex items-center justify-between cursor-pointer text-left group overflow-hidden active:scale-[0.99]"
+            onClick={onOpenCommandPalette}
+            aria-label="Search verified SaaS deals and promo codes"
+            className="w-full h-13 sm:h-14 pl-4 sm:pl-5 pr-2 rounded-full border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 hover:border-blue-400/70 dark:hover:border-blue-500/60 shadow-xs flex items-center justify-between gap-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1565FF]"
           >
-            <Search className="w-5 h-5 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 absolute left-4 transition-colors pointer-events-none" />
-            <div className="relative flex items-center h-full w-full overflow-hidden mr-2">
-              <span className="text-slate-400 dark:text-slate-500 text-sm sm:text-base font-normal shrink-0 mr-1.5">
-                Search
+            <span className="flex items-center gap-3 min-w-0 text-sm text-slate-500 dark:text-slate-400">
+              <Search className="h-4 w-4 sm:h-5 sm:w-5 text-slate-400 shrink-0" />
+              <span className="truncate">
+                Search{' '}
+                <span className="text-slate-700 dark:text-slate-200 font-medium">
+                  &ldquo;{searchFlipperWords[searchFlipperIndex] || 'verified SaaS deals & promo codes'}&rdquo;
+                </span>
               </span>
-              <div className="relative h-6 sm:h-7 flex-1 overflow-hidden flex items-center">
-                <AnimatePresence mode="wait">
-                  <motion.span
-                    key={searchFlipperIndex}
-                    initial={{ y: 14, opacity: 0 }}
-                    animate={{ y: 0, opacity: 1 }}
-                    exit={{ y: -14, opacity: 0 }}
-                    transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-                    className="absolute left-0 text-slate-600 dark:text-slate-300 text-sm sm:text-base font-normal truncate max-w-full"
-                  >
-                    "{searchFlipperWords[searchFlipperIndex]}"
-                  </motion.span>
-                </AnimatePresence>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="hidden sm:inline-flex items-center px-2.5 py-1 text-xs font-semibold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200/80 dark:border-slate-700 font-mono">
-                ⌘K
-              </span>
-              <span className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-xs transition-colors shrink-0">
-                <ArrowRight className="w-4 h-4" />
-              </span>
-            </div>
+            </span>
+            <span className="h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-[#1565FF] hover:bg-blue-700 text-white flex items-center justify-center shrink-0 transition-colors">
+              <ArrowRight className="h-4 w-4" />
+            </span>
           </button>
         </div>
 
-        {/* Scrollable Category Chips with flush negative margin alignment & overscroll containment */}
-        <div className="relative mt-5 flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 scroll-pl-4 sm:scroll-pl-6 lg:scroll-pl-8 pb-1 overscroll-x-contain touch-pan-x">
+        {/* Scrollable Category Chips derived from database categories */}
+        <div className="relative mt-5 flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 sm:-mx-6 lg:-mx-8 px-4 sm:px-6 lg:px-8 scroll-pl-4 sm:scroll-pl-6 lg:scroll-pl-8 pb-1 overscroll-x-contain touch-manipulation">
           {[
             { id: 'all', label: 'All Deals', icon: Zap },
-            { id: 'ai-tools', label: 'AI Tools', icon: Bot },
-            { id: 'cloud-hosting', label: 'Cloud & Hosting', icon: Cloud },
-            { id: 'dev-tools', label: 'Dev Tools', icon: Terminal },
-            { id: 'design-creative', label: 'Design', icon: Palette },
-            { id: 'productivity', label: 'Productivity', icon: TrendingUp },
-            { id: 'student-startup', label: 'Student Packs', icon: GraduationCap },
+            ...categories.map((cat) => {
+              const iconMap: Record<string, typeof Zap> = {
+                'ai-tools': Bot,
+                'cloud-hosting': Cloud,
+                'dev-tools': Terminal,
+                'design-creative': Palette,
+                productivity: TrendingUp,
+                'student-startup': GraduationCap,
+              };
+              return {
+                id: cat.slug,
+                label: cat.name,
+                icon: iconMap[cat.slug] || Tag,
+              };
+            }),
           ].map((chip) => {
             const isSelected = selectedCategoryChip === chip.id;
             const Icon = chip.icon;
@@ -419,6 +480,18 @@ export const HomePage: React.FC<HomePageProps> = ({
               </button>
             );
           })}
+          {/* Skeleton category pills while Supabase hydrates */}
+          {isGlobalLoading && categories.length === 0 && (
+            <>
+              {[1, 2, 3, 4, 5, 6].map((idx) => (
+                <span
+                  key={idx}
+                  aria-hidden="true"
+                  className="shrink-0 h-8 sm:h-9 w-24 sm:w-28 rounded-full skeleton-shimmer border border-slate-200/70 dark:border-slate-800"
+                />
+              ))}
+            </>
+          )}
           {/* Proper trailing right-side padding after the last chip */}
           <span className="shrink-0 w-3 sm:w-4 pointer-events-none" aria-hidden="true" />
         </div>
@@ -436,11 +509,11 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
           <div className="py-1 px-1 sm:px-2 flex flex-col items-center">
             <div className="flex items-center gap-1 text-slate-900 dark:text-slate-100 font-bold text-xs sm:text-sm tracking-tight">
-              <Flame className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span>500+ Verified</span>
+              <Sparkles className="w-3.5 h-3.5 text-[#1565FF] dark:text-blue-400 shrink-0" />
+              <span>AI-Matched</span>
             </div>
             <p className="text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-tight">
-              SaaS discounts
+              Tailored to your stack
             </p>
           </div>
           <div className="py-1 px-1 sm:px-2 flex flex-col items-center">
@@ -456,7 +529,9 @@ export const HomePage: React.FC<HomePageProps> = ({
       </section>
 
       {/* 2. Featured Sponsor / Spotlight Deal Card (with Auto-Carousel for 2+ deals) */}
-      {activeFeaturedItems.length > 0 && (() => {
+      {isGlobalLoading && activeFeaturedItems.length === 0 ? (
+        <FeaturedSpotlightSkeleton />
+      ) : activeFeaturedItems.length > 0 && (() => {
         const currentItem = activeFeaturedItems[currentFeaturedIndex] || activeFeaturedItems[0];
         const hasMultiple = activeFeaturedItems.length >= 2;
 
@@ -477,10 +552,6 @@ export const HomePage: React.FC<HomePageProps> = ({
           }
           if (currentItem.ctaUrl && currentItem.ctaUrl.startsWith('/')) {
             onNavigate(currentItem.ctaUrl);
-            return;
-          }
-          if (googleWorkspaceDeal) {
-            onNavigate(`/deals/${googleWorkspaceDeal.slug}`);
             return;
           }
           onNavigate('/brands');
@@ -531,9 +602,9 @@ export const HomePage: React.FC<HomePageProps> = ({
                   </p>
 
                   {/* CTA Action */}
-                  {currentItem.isExternal && currentItem.ctaUrl ? (
+                  {currentItem.isExternal && sanitizeExternalUrl(currentItem.ctaUrl) ? (
                     <a
-                      href={currentItem.ctaUrl}
+                      href={sanitizeExternalUrl(currentItem.ctaUrl)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="mt-4 w-full h-11 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-950 text-sm font-semibold inline-flex items-center justify-center gap-2 shadow-xs transition-transform active:scale-[0.99] cursor-pointer focus-visible:ring-2 focus-visible:ring-[#1565FF]"
@@ -591,16 +662,17 @@ export const HomePage: React.FC<HomePageProps> = ({
         );
       })()}
 
-      {/* 2.5. Black Friday Deals Section (Above New Arrivals) */}
+      {/* 2.5. Hot Deals Section (Only shown when flagged hot deals exist) */}
+      {blackFridayDeals.length > 0 && (
       <section ref={blackFridayRef} className="space-y-4 pt-2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Flame className="h-4 w-4 text-slate-700 dark:text-slate-300" />
             <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-              Black Friday Deals
+              Hot Deals
             </h2>
             <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold uppercase tracking-wider bg-slate-950 text-white dark:bg-white dark:text-slate-950 shadow-2xs">
-              EARLY ACCESS
+              LIVE NOW
             </span>
           </div>
 
@@ -617,7 +689,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         {/* Filter Tabs (Same UI as Recently Verified) */}
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 pb-1">
           {[
-            { id: 'all', label: 'All Black Friday' },
+            { id: 'all', label: 'All Hot Deals' },
             { id: 'highest', label: 'Highest Discounts (60%+)' },
             { id: 'ai-cloud', label: 'AI & Cloud' },
             { id: 'dev-tools', label: 'Dev Tools & Workspaces' },
@@ -672,6 +744,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                       <BrandLogo
                         brandSlug={deal.brandSlug}
                         brandName={deal.brandName}
+                        logoUrl={deal.logoUrl}
                         initials={deal.brandInitials}
                         colorClass={deal.brandColor}
                         size="md"
@@ -689,7 +762,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                           {deal.brandName}
                         </span>
                         <span className="font-semibold text-blue-600 dark:text-blue-400">
-                          #BlackFriday
+                          #HotDeal
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Eye className="h-3 w-3" />
@@ -704,7 +777,12 @@ export const HomePage: React.FC<HomePageProps> = ({
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                         <span className="inline-flex items-center gap-1">
                           <Clock className="h-3 w-3" />
-                          {deal.verifiedAgo}
+                          <time
+                            dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                            title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+                          >
+                            {formatVerifiedAgo(deal.verifiedTimestamp, deal.verifiedAgo)}
+                          </time>
                         </span>
                         <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 font-medium">
                           Limited Time
@@ -732,7 +810,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           </motion.div>
         )}
 
-        {/* Black Friday Deals Pagination Buttons */}
+        {/* Hot Deals Pagination Buttons */}
         {sortedBlackFridayDeals.length > blackFridayPageSize && (
           <div className="pt-2">
             <Pagination
@@ -744,11 +822,12 @@ export const HomePage: React.FC<HomePageProps> = ({
               }}
               totalItems={sortedBlackFridayDeals.length}
               pageSize={blackFridayPageSize}
-              itemLabel="Black Friday deals"
+              itemLabel="hot deals"
             />
           </div>
         )}
       </section>
+      )}
 
       {/* 3. New Arrivals Section */}
       <section ref={newArrivalsRef} className="space-y-4 pt-2">
@@ -786,10 +865,6 @@ export const HomePage: React.FC<HomePageProps> = ({
           >
             <AnimatePresence mode="popLayout">
               {paginatedNewArrivals.map((deal) => {
-                const cleanedVerifiedAgo = (deal.verifiedAgo || 'recently')
-                  .replace(/^Verified\s*/i, '')
-                  .trim();
-
                 return (
                   <motion.div
                     layout="position"
@@ -809,6 +884,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                         <BrandLogo
                           brandSlug={deal.brandSlug}
                           brandName={deal.brandName}
+                          logoUrl={deal.logoUrl}
                           initials={deal.brandInitials}
                           colorClass={deal.brandColor}
                           size="md"
@@ -825,7 +901,16 @@ export const HomePage: React.FC<HomePageProps> = ({
                           </div>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
                             <ShieldCheck className="h-3 w-3 text-emerald-500 shrink-0" />
-                            <span>Verified {cleanedVerifiedAgo}</span>
+                            <time
+                              dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                              title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+                            >
+                              {formatVerifiedLabel(
+                                deal.verifiedTimestamp,
+                                'Verified',
+                                deal.verifiedAgo
+                              )}
+                            </time>
                           </p>
                         </div>
                       </div>
@@ -900,27 +985,34 @@ export const HomePage: React.FC<HomePageProps> = ({
           </button>
         </div>
 
-        {/* Compact Brand Directory Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
-          {popularBrandsList.map((brand) => (
-            <button
-              key={brand.slug}
-              type="button"
-              onClick={() => onNavigate(`/brands/${brand.slug}`)}
-              className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition-shadow text-left cursor-pointer group shadow-2xs"
-            >
-              <BrandLogo
-                brandSlug={brand.slug}
-                brandName={brand.name}
-                size="sm"
-                className="h-8 w-8 shrink-0"
-              />
-              <span className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate min-w-0 flex-1">
-                {brand.name}
-              </span>
-            </button>
-          ))}
-        </div>
+        {/* Compact Brand Directory Grid with Skeleton while Supabase hydrates */}
+        {isGlobalLoading && popularBrandsList.length === 0 ? (
+          <PopularBrandsSkeleton count={12} />
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
+            {popularBrandsList.map((brand) => (
+              <button
+                key={brand.slug}
+                type="button"
+                onClick={() => onNavigate(`/brands/${brand.slug}`)}
+                className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition-shadow text-left cursor-pointer group shadow-2xs"
+              >
+                <BrandLogo
+                  brandSlug={brand.slug}
+                  brandName={brand.name}
+                  logoUrl={brand.logoUrl}
+                  initials={brand.initials}
+                  colorClass={brand.colorClass}
+                  size="sm"
+                  className="h-8 w-8 shrink-0"
+                />
+                <span className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate min-w-0 flex-1">
+                  {brand.name}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* 5. Trending Deals Section (Original Scroll Snap Carousel UI) */}
@@ -969,12 +1061,12 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
 
         {/* Scroll Snap Carousel matching original UI */}
-        {!trendingVisible ? (
+        {!trendingVisible || isSectionLoading('trending-deals') ? (
           <DealGridSkeleton variant="carousel" count={4} />
         ) : (
           <div
             ref={trendingScrollRef}
-            className="flex items-stretch gap-3.5 sm:gap-4 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0 scroll-pl-4 sm:scroll-pl-0 scroll-pr-4 sm:scroll-pr-0 pb-2 overscroll-x-contain touch-pan-x"
+            className="flex items-stretch gap-3.5 sm:gap-4 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory -mx-4 px-4 sm:mx-0 sm:px-0 scroll-pl-4 sm:scroll-pl-0 scroll-pr-4 sm:scroll-pr-0 pb-2 overscroll-x-contain touch-manipulation"
           >
             {trendingList.map((deal) => (
               <div
@@ -987,6 +1079,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                     <BrandLogo
                       brandSlug={deal.brandSlug}
                       brandName={deal.brandName}
+                      logoUrl={deal.logoUrl}
                       initials={deal.brandInitials}
                       colorClass={deal.brandColor}
                       size="md"
@@ -1096,6 +1189,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                       <BrandLogo
                         brandSlug={deal.brandSlug}
                         brandName={deal.brandName}
+                        logoUrl={deal.logoUrl}
                         initials={deal.brandInitials}
                         colorClass={deal.brandColor}
                         size="md"
@@ -1128,7 +1222,12 @@ export const HomePage: React.FC<HomePageProps> = ({
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                         <span className="inline-flex items-center gap-1">
                           <Clock className="h-3 w-3" />
-                          {deal.verifiedAgo}
+                          <time
+                            dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                            title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+                          >
+                            {formatVerifiedAgo(deal.verifiedTimestamp, deal.verifiedAgo)}
+                          </time>
                         </span>
                         {deal.isLimitedTime && (
                           <span className="inline-flex items-center gap-1 text-red-600 font-medium">
@@ -1197,28 +1296,56 @@ export const HomePage: React.FC<HomePageProps> = ({
             </p>
           </div>
         ) : (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (newsletterEmail.trim()) setNewsletterSubscribed(true);
-            }}
-            className="flex flex-col sm:flex-row items-center justify-center gap-2 max-w-sm mx-auto pt-1"
-          >
-            <input
-              type="email"
-              required
-              value={newsletterEmail}
-              onChange={(e) => setNewsletterEmail(e.target.value)}
-              placeholder="Your email address..."
-              className="w-full h-10 px-3.5 rounded-lg sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus-visible:ring-2 focus-visible:ring-[#1565FF]"
-            />
-            <button
-              type="submit"
-              className="w-full sm:w-auto h-10 px-5 rounded-lg sm:rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs sm:text-sm shrink-0 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#1565FF]"
+          <div className="space-y-2 max-w-sm mx-auto pt-1">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const cleanEmail = newsletterEmail.trim();
+                if (!cleanEmail || newsletterSubmitting) return;
+                setNewsletterSubmitting(true);
+                setNewsletterError(null);
+
+                const [formspreeRes] = await Promise.all([
+                  submitToFormspree({
+                    _subject: 'Couponify Newsletter Subscription (Homepage)',
+                    formType: 'Newsletter Subscription',
+                    source: 'homepage',
+                    email: cleanEmail,
+                  }),
+                  subscribeNewsletterInSupabase(cleanEmail, 'homepage').catch(() => false),
+                ]);
+
+                setNewsletterSubmitting(false);
+                if (formspreeRes.ok) {
+                  setNewsletterSubscribed(true);
+                } else {
+                  setNewsletterError(formspreeRes.error || 'Subscription failed. Please try again.');
+                }
+              }}
+              className="flex flex-col sm:flex-row items-center justify-center gap-2"
             >
-              Subscribe
-            </button>
-          </form>
+              <input
+                type="email"
+                name="email"
+                required
+                disabled={newsletterSubmitting}
+                value={newsletterEmail}
+                onChange={(e) => setNewsletterEmail(e.target.value)}
+                placeholder="Your email address..."
+                className="w-full h-10 px-3.5 rounded-lg sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus-visible:ring-2 focus-visible:ring-[#1565FF] disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                disabled={newsletterSubmitting}
+                className="w-full sm:w-auto h-10 px-5 rounded-lg sm:rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-xs sm:text-sm shrink-0 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#1565FF]"
+              >
+                {newsletterSubmitting ? 'Subscribing...' : 'Subscribe'}
+              </button>
+            </form>
+            {newsletterError && (
+              <p className="text-xs text-red-600 dark:text-red-400">{newsletterError}</p>
+            )}
+          </div>
         )}
       </div>
     </div>
@@ -1229,7 +1356,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 // PAGE 2: STANDALONE DEAL DETAIL PAGE (/deals/[slug])
 // ============================================================================
 interface DealDetailPageProps {
-  deal: Deal;
+  deal?: Deal;
   allDeals: Deal[];
   onNavigate: (path: string) => void;
   onRevealDeal: (deal: Deal) => void;
@@ -1248,13 +1375,36 @@ export const DealDetailPage: React.FC<DealDetailPageProps> = ({
   const [topCopied, setTopCopied] = useState(false);
   const [shared, setShared] = useState(false);
   const [voteState, setVoteState] = useState<'up' | 'down' | null>(null);
-  const { isSectionLoading } = useDealsLoading();
+  const { isGlobalLoading, isSectionLoading } = useDealsLoading();
 
   // Scroll-based loading trigger for Related Deals in coupon details
   const [relatedRef, relatedVisible] = useIntersectionObserver<HTMLDivElement>({
     rootMargin: '150px 0px',
     freezeOnceVisible: true,
   });
+
+  if (!deal && isGlobalLoading) {
+    return <DealDetailSkeleton />;
+  }
+
+  if (!deal) {
+    return (
+      <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-16 text-center space-y-4">
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-50">
+          Deal not found
+        </h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          This promotion may have expired or been moved. Explore active verified discounts below.
+        </p>
+        <div className="flex items-center justify-center gap-3 pt-2">
+          <Button onClick={() => onNavigate('/')}>Back to Deals</Button>
+          <Button variant="outline" onClick={() => onNavigate('/brands')}>
+            Browse Brands
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   const relatedDeals = allDeals
     .filter((d) => d.categorySlug === deal.categorySlug && d.id !== deal.id)
@@ -1405,6 +1555,7 @@ export const DealDetailPage: React.FC<DealDetailPageProps> = ({
                 <BrandLogo
                   brandSlug={deal.brandSlug}
                   brandName={deal.brandName}
+                  logoUrl={deal.logoUrl}
                   initials={deal.brandInitials}
                   colorClass={deal.brandColor}
                   size="lg"
@@ -1438,7 +1589,12 @@ export const DealDetailPage: React.FC<DealDetailPageProps> = ({
                 <p className="text-xs text-slate-500 dark:text-slate-400 pt-0.5 flex items-center gap-1.5 flex-wrap">
                   <span>{hasCouponCode(deal) ? `Verified ${deal.dealType.toLowerCase()}` : 'Direct Promotion • No Code Needed'}</span>
                   <span className="text-slate-300 dark:text-slate-600">•</span>
-                  <span>Tested {deal.verifiedAgo}</span>
+                  <time
+                    dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                    title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+                  >
+                    {formatVerifiedLabel(deal.verifiedTimestamp, 'Tested', deal.verifiedAgo)}
+                  </time>
                   <span className="text-slate-300 dark:text-slate-600">•</span>
                   <span>{deal.clicks.toLocaleString()} claims</span>
                 </p>
@@ -1516,7 +1672,15 @@ export const DealDetailPage: React.FC<DealDetailPageProps> = ({
                 <div className="flex flex-col xs:flex-row items-start xs:items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 pt-1 border-t border-blue-100 dark:border-blue-900/40">
                   <span className="flex items-center gap-1">
                     <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    <span>Tested {deal.verifiedAgo} by editorial team</span>
+                    <span>
+                      <time
+                        dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                        title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+                      >
+                        {formatVerifiedLabel(deal.verifiedTimestamp, 'Tested', deal.verifiedAgo)}
+                      </time>{' '}
+                      by editorial team
+                    </span>
                   </span>
                   <span className="inline-flex items-center gap-1.5 tabular-nums">
                     <MousePointerClick className="h-3.5 w-3.5 text-slate-400 shrink-0" />
@@ -1547,23 +1711,33 @@ export const DealDetailPage: React.FC<DealDetailPageProps> = ({
                     </p>
                   </div>
 
-                  <a
-                    href={deal.officialUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => onIncrementClick(deal.id)}
-                    className="h-11 sm:h-12 px-6 font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm inline-flex items-center justify-center gap-2 focus-visible:ring-2 focus-visible:ring-emerald-500 active:scale-[0.98] transition-all cursor-pointer shadow-xs shrink-0"
-                  >
-                    <span>Claim Deal on {deal.brandName}</span>
-                    <ArrowUpRight className="h-4 w-4" />
-                  </a>
+                  {sanitizeExternalUrl(deal.officialUrl) && (
+                    <a
+                      href={sanitizeExternalUrl(deal.officialUrl)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => onIncrementClick(deal.id)}
+                      className="h-11 sm:h-12 px-6 font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm inline-flex items-center justify-center gap-2 focus-visible:ring-2 focus-visible:ring-emerald-500 active:scale-[0.98] transition-all cursor-pointer shadow-xs shrink-0"
+                    >
+                      <span>Claim Deal on {deal.brandName}</span>
+                      <ArrowUpRight className="h-4 w-4" />
+                    </a>
+                  )}
                 </div>
 
                 {/* Offer Box Footer Stats */}
                 <div className="flex flex-col xs:flex-row items-start xs:items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 pt-1 border-t border-emerald-100 dark:border-emerald-900/40">
                   <span className="flex items-center gap-1">
                     <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    <span>Tested {deal.verifiedAgo} by editorial team</span>
+                    <span>
+                      <time
+                        dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                        title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+                      >
+                        {formatVerifiedLabel(deal.verifiedTimestamp, 'Tested', deal.verifiedAgo)}
+                      </time>{' '}
+                      by editorial team
+                    </span>
                   </span>
                   <span className="inline-flex items-center gap-1.5 tabular-nums">
                     <MousePointerClick className="h-3.5 w-3.5 text-slate-400 shrink-0" />
@@ -1634,7 +1808,13 @@ export const DealDetailPage: React.FC<DealDetailPageProps> = ({
               </div>
               <div className="flex items-center justify-between pt-2.5">
                 <span className="text-slate-500">Last Tested</span>
-                <span className="font-medium text-slate-700 dark:text-slate-300">{deal.verifiedAgo}</span>
+                <time
+                  className="font-medium text-slate-700 dark:text-slate-300"
+                  dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                  title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+                >
+                  {formatVerifiedAgo(deal.verifiedTimestamp, deal.verifiedAgo)}
+                </time>
               </div>
               <div className="flex items-center justify-between pt-2.5">
                 <span className="text-slate-500">Success Rate</span>
@@ -1650,15 +1830,17 @@ export const DealDetailPage: React.FC<DealDetailPageProps> = ({
             </div>
 
             {/* Visit Official Site Action */}
-            <a
-              href={deal.officialUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full h-11 sm:h-12 px-4 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 shadow-xs active:scale-[0.98] transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-blue-600"
-            >
-              <span>Visit Official Site</span>
-              <ExternalLink className="h-4 w-4" />
-            </a>
+            {sanitizeExternalUrl(deal.officialUrl) && (
+              <a
+                href={sanitizeExternalUrl(deal.officialUrl)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full h-11 sm:h-12 px-4 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-950 font-semibold text-sm inline-flex items-center justify-center gap-2 shadow-xs active:scale-[0.98] transition-all cursor-pointer focus-visible:ring-2 focus-visible:ring-blue-600"
+              >
+                <span>Visit Official Site</span>
+                <ExternalLink className="h-4 w-4" />
+              </a>
+            )}
 
             {/* Feedback Thumbs */}
             <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 space-y-2.5 text-center">
@@ -1747,10 +1929,6 @@ export const DealDetailPage: React.FC<DealDetailPageProps> = ({
           >
             <AnimatePresence mode="popLayout">
               {fallbackRelated.map((relDeal) => {
-                const cleanedVerified = (relDeal.verifiedAgo || 'recently')
-                  .replace(/^Verified\s*/i, '')
-                  .trim();
-
                 return (
                   <motion.div
                     layout="position"
@@ -1770,6 +1948,7 @@ export const DealDetailPage: React.FC<DealDetailPageProps> = ({
                         <BrandLogo
                           brandSlug={relDeal.brandSlug}
                           brandName={relDeal.brandName}
+                          logoUrl={relDeal.logoUrl}
                           initials={relDeal.brandInitials}
                           colorClass={relDeal.brandColor}
                           size="md"
@@ -1786,7 +1965,16 @@ export const DealDetailPage: React.FC<DealDetailPageProps> = ({
                           </div>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
                             <ShieldCheck className="h-3 w-3 text-emerald-500 shrink-0" />
-                            <span>Verified {cleanedVerified}</span>
+                            <time
+                              dateTime={toIsoTimestamp(relDeal.verifiedTimestamp)}
+                              title={formatVerifiedExactDate(relDeal.verifiedTimestamp)}
+                            >
+                              {formatVerifiedLabel(
+                                relDeal.verifiedTimestamp,
+                                'Verified',
+                                relDeal.verifiedAgo
+                              )}
+                            </time>
                           </p>
                         </div>
                       </div>

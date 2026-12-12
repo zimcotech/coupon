@@ -1,6 +1,8 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-
-const STORAGE_KEY = 'couponify_saved_deals_v1';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import {
+  fetchSavedDealsFromSupabase,
+  syncSavedDealsToSupabase,
+} from '../lib/supabaseService';
 
 interface SavedDealsContextType {
   savedDealIds: string[];
@@ -21,28 +23,26 @@ const SavedDealsContext = createContext<SavedDealsContextType>({
 });
 
 export const SavedDealsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [savedDealIds, setSavedDealIds] = useState<string[]>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          return parsed;
-        }
-      }
-    } catch (e) {
-      console.warn('Could not read saved deals from localStorage:', e);
-    }
-    // Start with deal-1 (ElevenLabs 50% OFF) saved by default for instant onboarding preview
-    return ['deal-1'];
-  });
+  const [savedDealIds, setSavedDealIds] = useState<string[]>([]);
+  const hydratedRef = useRef(false);
 
-  // Persist to localStorage whenever savedDealIds updates
+  // Hydrate saved deals strictly from Supabase on mount
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(savedDealIds));
-    } catch (e) {
-      console.warn('Could not write saved deals to localStorage:', e);
+    let mounted = true;
+    fetchSavedDealsFromSupabase().then((remoteIds) => {
+      if (!mounted) return;
+      setSavedDealIds(Array.isArray(remoteIds) ? remoteIds : []);
+      hydratedRef.current = true;
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Persist to Supabase whenever savedDealIds updates
+  useEffect(() => {
+    if (hydratedRef.current) {
+      syncSavedDealsToSupabase(savedDealIds).catch(() => {});
     }
   }, [savedDealIds]);
 

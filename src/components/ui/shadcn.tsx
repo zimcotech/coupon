@@ -478,10 +478,14 @@ export function Avatar({
       ? `https://www.google.com/s2/favicons?domain=${resolvedDomain}&sz=128`
       : null);
 
+  React.useEffect(() => {
+    setImgError(false);
+  }, [logoImgUrl]);
+
   return (
     <div
       className={cn(
-        'inline-flex shrink-0 items-center justify-center border font-display font-bold tracking-tight select-none shadow-2xs overflow-hidden bg-card',
+        'relative inline-flex shrink-0 items-center justify-center border font-display font-bold tracking-tight select-none shadow-2xs overflow-hidden bg-card',
         sizes[size],
         !logoImgUrl || imgError ? colorClass : 'border-border/80 bg-white dark:bg-card',
         className
@@ -489,11 +493,13 @@ export function Avatar({
     >
       {logoImgUrl && !imgError ? (
         <img
+          key={logoImgUrl}
           src={logoImgUrl}
           alt={brandName || initials || 'Brand'}
           className={cn('object-contain', imgSizes[size])}
           referrerPolicy="no-referrer"
           loading="lazy"
+          decoding="async"
           onError={() => setImgError(true)}
         />
       ) : (

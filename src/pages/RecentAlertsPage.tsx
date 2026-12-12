@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   Bell,
   CheckCircle2,
@@ -21,8 +22,23 @@ import { CustomDropdown } from '../components/CustomDropdown';
 import { BrandLogo } from '../components/BrandLogo';
 import { CategoryBadge } from '../components/CategoryBadge';
 import { DealCard } from '../components/DealCard';
-import { Deal, Category, Brand } from '../data/mockData';
-import { formatStatNumber, getDealTypeHashtag } from './HomeAndDealPages';
+import { Deal, Category, Brand, hasCouponCode } from '../types';
+import { subscribeNewsletterInSupabase } from '../lib/supabaseService';
+import { submitToFormspree } from '../lib/formspree';
+import { DealGridSkeleton } from '../components/DealGridSkeleton';
+import { useDealsLoading } from '../context/DealsLoadingContext';
+import { useIntersectionObserver } from '../hooks/useIntersectionObserver';
+import {
+  formatVerifiedExactDate,
+  formatVerifiedLabel,
+  isVerifiedWithinHours,
+  toIsoTimestamp,
+} from '../utils/time';
+import {
+  dealGridContainerVariants,
+  dealCardItemVariants,
+  springTransition,
+} from '../utils/motionVariants';
 
 interface RecentAlertsPageProps {
   deals: Deal[];
@@ -46,6 +62,18 @@ export const RecentAlertsPage: React.FC<RecentAlertsPageProps> = ({
   const [pageSize, setPageSize] = useState(10);
   const [newsletterEmail, setNewsletterEmail] = useState('');
   const [subscribed, setSubscribed] = useState(false);
+  const [isSubscribing, setIsSubscribing] = useState(false);
+  const [subscribeError, setSubscribeError] = useState<string | null>(null);
+  const { isGlobalLoading, isSectionLoading } = useDealsLoading();
+  const [alertsListRef, alertsListVisible] = useIntersectionObserver<HTMLDivElement>({
+    rootMargin: '150px 0px',
+    freezeOnceVisible: true,
+  });
+
+  const verifiedTodayCount = useMemo(
+    () => deals.filter((d) => isVerifiedWithinHours(d.verifiedTimestamp, 24)).length,
+    [deals]
+  );
 
   // Filter deals based on alert tabs, search, and category
   const filteredDeals = useMemo(() => {
@@ -53,7 +81,7 @@ export const RecentAlertsPage: React.FC<RecentAlertsPageProps> = ({
 
     // Alert filter
     if (selectedFilter === 'today') {
-      list = list.filter((d) => d.verifiedAgo.includes('m ago') || d.verifiedAgo.includes('h ago'));
+      list = list.filter((d) => isVerifiedWithinHours(d.verifiedTimestamp, 24));
     } else if (selectedFilter === 'trending') {
       list = list.filter((d) => d.isTrending);
     } else if (selectedFilter === 'high-discount') {
@@ -81,8 +109,8 @@ export const RecentAlertsPage: React.FC<RecentAlertsPageProps> = ({
       );
     }
 
-    // Sort by recent verification time by default
-    return list.sort((a, b) => a.verifiedTimestamp - b.verifiedTimestamp);
+    // Sort by most recent verification time by default
+    return list.sort((a, b) => (b.verifiedTimestamp || 0) - (a.verifiedTimestamp || 0));
   }, [deals, selectedFilter, selectedCategory, searchQuery]);
 
   // Auto-reset to page 1 on filter or search change
@@ -96,11 +124,30 @@ export const RecentAlertsPage: React.FC<RecentAlertsPageProps> = ({
     return filteredDeals.slice(start, start + pageSize);
   }, [filteredDeals, currentPage, pageSize]);
 
-  const handleSubscribe = (e: React.FormEvent) => {
+  const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newsletterEmail.trim()) {
+    const cleanEmail = newsletterEmail.trim();
+    if (!cleanEmail || isSubscribing) return;
+
+    setIsSubscribing(true);
+    setSubscribeError(null);
+
+    const [formspreeRes] = await Promise.all([
+      submitToFormspree({
+        _subject: 'Couponify Alert Stream Subscription',
+        formType: 'Alert Stream Subscription',
+        source: 'recent_alerts',
+        email: cleanEmail,
+      }),
+      subscribeNewsletterInSupabase(cleanEmail, 'recent_alerts').catch(() => false),
+    ]);
+
+    setIsSubscribing(false);
+    if (formspreeRes.ok) {
       setSubscribed(true);
       setNewsletterEmail('');
+    } else {
+      setSubscribeError(formspreeRes.error || 'Subscription failed. Please try again.');
     }
   };
 
@@ -157,7 +204,9 @@ export const RecentAlertsPage: React.FC<RecentAlertsPageProps> = ({
             </div>
             <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
               <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Verified Today</p>
-              <p className="text-lg sm:text-xl font-bold text-blue-600 dark:text-blue-400 mt-0.5">24 Deals</p>
+              <p className="text-lg sm:text-xl font-bold text-blue-600 dark:text-blue-400 mt-0.5">
+                {verifiedTodayCount} {verifiedTodayCount === 1 ? 'Deal' : 'Deals'}
+              </p>
             </div>
             <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
               <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Paywall</p>
@@ -244,100 +293,104 @@ export const RecentAlertsPage: React.FC<RecentAlertsPageProps> = ({
         )}
       </div>
 
-      {/* Deals Stream List */}
-      {filteredDeals.length > 0 ? (
-        <div className="space-y-4">
-          <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 sm:p-4 shadow-2xs">
-            {paginatedDeals.map((deal) => (
-              <div
-                key={deal.id}
-                onClick={() => onNavigate(`/deals/${deal.slug}`)}
-                className="py-4 first:pt-2 last:pb-2 px-2 sm:px-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 cursor-pointer group hover:bg-slate-50/80 dark:hover:bg-slate-800/50 rounded-xl transition-colors"
-              >
-                {/* Left Brand Info + Content */}
-                <div className="flex items-start gap-3.5 sm:gap-4.5 min-w-0 flex-1">
-                  <div className="shrink-0 flex flex-col items-center">
-                    <BrandLogo
-                      brandSlug={deal.brandSlug}
-                      brandName={deal.brandName}
-                      initials={deal.brandInitials}
-                      colorClass={deal.brandColor}
-                      size="md"
-                      className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl shadow-2xs"
-                    />
-                    <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[10px] font-semibold mt-1.5 whitespace-nowrap">
-                      +{deal.extraDealsCount || 1} Deals
-                    </span>
-                  </div>
-
-                  <div className="min-w-0 flex-1 space-y-1">
-                    {/* Meta tag line */}
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-                      <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {deal.brandName}
-                      </span>
-                      <span className="font-semibold text-blue-600 dark:text-blue-400">
-                        {getDealTypeHashtag(deal.dealType)}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3 w-3 text-slate-400" />
-                        {deal.verifiedAgo}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
-                        <ShieldCheck className="h-3 w-3" />
-                        Verified
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Eye className="h-3 w-3 text-slate-400" />
-                        {formatStatNumber(deal.views)}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <MousePointerClick className="h-3 w-3 text-slate-400" />
-                        {formatStatNumber(deal.clicks)} clicks
-                      </span>
+      {/* Deals Grid (Matches HomePage New Arrivals Card UI) */}
+      {isGlobalLoading || !alertsListVisible || isSectionLoading('recent-alerts') ? (
+        <div ref={alertsListRef}>
+          <DealGridSkeleton
+            variant="stacked"
+            count={Math.min(filteredDeals.length || 6, pageSize)}
+            gridColsClass="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4"
+          />
+        </div>
+      ) : filteredDeals.length > 0 ? (
+        <div ref={alertsListRef} className="space-y-4">
+          <motion.div
+            key={`recent-alerts-${selectedFilter}-${selectedCategory}-${currentPage}`}
+            variants={dealGridContainerVariants}
+            initial="hidden"
+            animate="show"
+            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4"
+          >
+            <AnimatePresence mode="popLayout">
+              {paginatedDeals.map((deal) => (
+                <motion.div
+                  layout="position"
+                  layoutId={`alert-deal-${deal.id}`}
+                  key={deal.id}
+                  variants={dealCardItemVariants}
+                  initial="hidden"
+                  animate="show"
+                  exit="exit"
+                  transition={springTransition}
+                  onClick={() => onRevealDeal(deal)}
+                  className="group rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-2xs hover:shadow-md hover:border-slate-300 dark:hover:border-slate-700 active:scale-[0.99] transition-all cursor-pointer text-left flex flex-col justify-between"
+                >
+                  <div className="space-y-3">
+                    {/* Top: Logo & Brand + Badge */}
+                    <div className="flex items-start gap-3.5">
+                      <BrandLogo
+                        brandSlug={deal.brandSlug}
+                        brandName={deal.brandName}
+                        logoUrl={deal.logoUrl}
+                        initials={deal.brandInitials}
+                        colorClass={deal.brandColor}
+                        size="md"
+                        className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl shadow-2xs shrink-0 mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">
+                            {deal.brandName}
+                          </span>
+                          <span className="inline-block max-w-full truncate text-[10.5px] sm:text-[11px] font-bold uppercase tracking-wider bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400 border border-blue-200/80 dark:border-blue-900/60 px-2.5 py-0.5 rounded-md">
+                            {deal.valueBadge}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                          <ShieldCheck className="h-3 w-3 text-emerald-500 shrink-0" />
+                          <time
+                            dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                            title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+                          >
+                            {formatVerifiedLabel(
+                              deal.verifiedTimestamp,
+                              'Verified',
+                              deal.verifiedAgo
+                            )}
+                          </time>
+                        </p>
+                      </div>
                     </div>
 
-                    {/* Title & Short Description */}
-                    <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors line-clamp-1">
-                      {deal.title}
-                    </h2>
-                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 line-clamp-1">
-                      {deal.shortDescription}
-                    </p>
+                    {/* Title & Description */}
+                    <div className="space-y-1 pt-0.5">
+                      <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-slate-50 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors line-clamp-2 leading-snug">
+                        {deal.title}
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                        {deal.shortDescription}
+                      </p>
+                    </div>
                   </div>
-                </div>
 
-                {/* Right: Value Badge + Actions */}
-                <div className="w-full sm:w-auto shrink-0 flex items-center justify-between sm:justify-end gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800">
-                  <span className="px-3 py-1 rounded-lg bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 font-bold text-xs sm:text-sm border border-blue-200/80 dark:border-blue-900/50">
-                    {deal.valueBadge}
-                  </span>
-
-                  <Button
-                    size="sm"
-                    variant={deal.isCodeRequired ? 'default' : 'emerald'}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRevealDeal(deal);
-                    }}
-                    className="h-9 px-3.5 text-xs font-semibold rounded-lg cursor-pointer"
-                  >
-                    {deal.isCodeRequired ? (
-                      <>
-                        <KeyRound className="h-3.5 w-3.5 mr-1" />
-                        <span>Reveal</span>
-                      </>
-                    ) : (
-                      <>
-                        <ArrowUpRight className="h-3.5 w-3.5 mr-1" />
-                        <span>Claim</span>
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </div>
+                  {/* Bottom CTA Button */}
+                  <div className="pt-2 mt-3.5">
+                    <button
+                      type="button"
+                      className="w-full h-10 sm:h-11 rounded-xl bg-slate-950 group-hover:bg-slate-800 dark:bg-white dark:group-hover:bg-slate-100 text-white dark:text-slate-950 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <span>{hasCouponCode(deal) ? 'Get Code' : 'Claim Deal'}</span>
+                      {hasCouponCode(deal) ? (
+                        <ArrowRight className="h-3.5 w-3.5 group-hover:translate-x-0.5 transition-transform" />
+                      ) : (
+                        <ArrowUpRight className="h-3.5 w-3.5 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+                      )}
+                    </button>
+                  </div>
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          </motion.div>
 
           {filteredDeals.length > pageSize && (
             <Pagination
@@ -402,19 +455,26 @@ export const RecentAlertsPage: React.FC<RecentAlertsPageProps> = ({
             <span>You're subscribed! You will receive new deal alerts as soon as verified.</span>
           </div>
         ) : (
-          <form onSubmit={handleSubscribe} className="max-w-md mx-auto flex items-center gap-2">
-            <input
-              type="email"
-              required
-              value={newsletterEmail}
-              onChange={(e) => setNewsletterEmail(e.target.value)}
-              placeholder="Enter your email address..."
-              className="flex-1 h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
-            />
-            <Button type="submit" size="sm" className="h-10 px-4 font-semibold rounded-xl">
-              Subscribe
-            </Button>
-          </form>
+          <div className="max-w-md mx-auto space-y-2">
+            <form onSubmit={handleSubscribe} className="flex items-center gap-2">
+              <input
+                type="email"
+                name="email"
+                required
+                disabled={isSubscribing}
+                value={newsletterEmail}
+                onChange={(e) => setNewsletterEmail(e.target.value)}
+                placeholder="Enter your email address..."
+                className="flex-1 h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 disabled:opacity-60"
+              />
+              <Button type="submit" size="sm" disabled={isSubscribing} className="h-10 px-4 font-semibold rounded-xl">
+                {isSubscribing ? 'Subscribing...' : 'Subscribe'}
+              </Button>
+            </form>
+            {subscribeError && (
+              <p className="text-xs text-red-600 dark:text-red-400">{subscribeError}</p>
+            )}
+          </div>
         )}
       </div>
     </div>

@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, Rea
 
 interface DealsLoadingContextType {
   isGlobalLoading: boolean;
+  isHydrating: boolean;
   setGlobalLoading: (loading: boolean) => void;
   isSectionLoading: (sectionId: string) => boolean;
   setSectionLoading: (sectionId: string, loading: boolean) => void;
@@ -20,20 +21,28 @@ export const useDealsLoading = (): DealsLoadingContextType => {
 
 interface DealsLoadingProviderProps {
   children: ReactNode;
+  isHydrating?: boolean;
 }
 
-export const DealsLoadingProvider: React.FC<DealsLoadingProviderProps> = ({ children }) => {
-  // Global loading state: defaults to false so scroll-based IntersectionObserver governs viewport rendering
-  const [isGlobalLoading, setIsGlobalLoading] = useState<boolean>(false);
+export const DealsLoadingProvider: React.FC<DealsLoadingProviderProps> = ({
+  children,
+  isHydrating = false,
+}) => {
+  const [manualGlobalLoading, setManualGlobalLoading] = useState<boolean>(false);
   const [sectionLoadingMap, setSectionLoadingMap] = useState<Record<string, boolean>>({
     'verified-deals': false,
+    'trending-deals': false,
     'black-friday': false,
     'new-arrivals': false,
     'search-deals': false,
     'brand-deals': false,
     'category-deals': false,
     'related-deals': false,
+    'saved-deals': false,
+    'recent-alerts': false,
   });
+
+  const isGlobalLoading = Boolean(isHydrating) || manualGlobalLoading;
 
   const isSectionLoading = useCallback(
     (sectionId: string): boolean => {
@@ -60,9 +69,9 @@ export const DealsLoadingProvider: React.FC<DealsLoadingProviderProps> = ({ chil
             resolve();
           }, durationMs);
         } else {
-          setIsGlobalLoading(true);
+          setManualGlobalLoading(true);
           setTimeout(() => {
-            setIsGlobalLoading(false);
+            setManualGlobalLoading(false);
             resolve();
           }, durationMs);
         }
@@ -75,7 +84,8 @@ export const DealsLoadingProvider: React.FC<DealsLoadingProviderProps> = ({ chil
     <DealsLoadingContext.Provider
       value={{
         isGlobalLoading,
-        setGlobalLoading: setIsGlobalLoading,
+        isHydrating: Boolean(isHydrating),
+        setGlobalLoading: setManualGlobalLoading,
         isSectionLoading,
         setSectionLoading,
         triggerLazyFetch,

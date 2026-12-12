@@ -328,8 +328,8 @@ export const PrivacyAndCookiePolicyPage: React.FC<{ onNavigate?: (path: string) 
         </p>
         <p>
           <strong className="text-slate-900 dark:text-slate-100">Have questions?</strong> Contact us at{' '}
-          <a href="mailto:support@couponify.io" className="text-blue-600 dark:text-blue-400 underline hover:text-blue-700">
-            support@couponify.io
+          <a href="mailto:support@couponify.co.zw" className="text-blue-600 dark:text-blue-400 underline hover:text-blue-700">
+            support@couponify.co.zw
           </a>.
         </p>
       </div>

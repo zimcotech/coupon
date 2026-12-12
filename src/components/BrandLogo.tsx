@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useEffect } from 'react';
+import { motion } from 'framer-motion';
 import { cn } from './ui/shadcn';
 
 export interface BrandLogoProps {
@@ -13,17 +13,7 @@ export interface BrandLogoProps {
   className?: string;
   borderless?: boolean;
   eager?: boolean;
-  showSkeleton?: boolean;
   alt?: string;
-  onLoadComplete?: () => void;
-}
-
-// Global in-memory cache of already resolved & successfully loaded logo URLs
-// Prevents skeleton flashing on revisit or repeat renders across components
-const LOADED_LOGO_CACHE = new Set<string>();
-
-export function clearLogoCache() {
-  LOADED_LOGO_CACHE.clear();
 }
 
 // Map slugs / names to domain, official external logo asset, and fallback color
@@ -216,9 +206,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   className,
   borderless = false,
   eager = false,
-  showSkeleton = true,
   alt,
-  onLoadComplete,
 }) => {
   const normalizedSlug = brandSlug.toLowerCase().trim();
   const brandInfo =
@@ -227,7 +215,6 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     null;
   const targetDomain = domain || brandInfo?.domain || (normalizedSlug ? `${normalizedSlug}.com` : '');
 
-  // High-resolution target image URL
   const computedImageUrl =
     logoUrl ||
     brandInfo?.logoUrl ||
@@ -235,59 +222,11 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       ? `https://www.google.com/s2/favicons?domain=${targetDomain}&sz=128`
       : null);
 
-  // Progressive low-res micro-placeholder (loads near-instantaneously for domain favicons)
-  const lowResPlaceholderUrl =
-    targetDomain && !logoUrl && !brandInfo?.logoUrl
-      ? `https://www.google.com/s2/favicons?domain=${targetDomain}&sz=16`
-      : null;
+  const [hasError, setHasError] = useState(false);
 
-  // Track state: 'loading' | 'loaded' | 'error'
-  const isInitiallyCached = computedImageUrl ? LOADED_LOGO_CACHE.has(computedImageUrl) : false;
-  const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>(() => {
-    if (!computedImageUrl) return 'error';
-    if (isInitiallyCached) return 'loaded';
-    return 'loading';
-  });
-
-  const imgRef = useRef<HTMLImageElement | null>(null);
-
-  // Sync state when computedImageUrl changes or mounts
   useEffect(() => {
-    if (!computedImageUrl) {
-      setStatus('error');
-      return;
-    }
-
-    if (LOADED_LOGO_CACHE.has(computedImageUrl)) {
-      setStatus('loaded');
-      return;
-    }
-
-    // Check if the DOM image is already complete (e.g. from browser memory cache)
-    if (imgRef.current && imgRef.current.complete) {
-      if (imgRef.current.naturalWidth > 0) {
-        LOADED_LOGO_CACHE.add(computedImageUrl);
-        setStatus('loaded');
-        onLoadComplete?.();
-      } else {
-        setStatus('error');
-      }
-    } else {
-      setStatus('loading');
-    }
-  }, [computedImageUrl, onLoadComplete]);
-
-  const handleImageLoad = () => {
-    if (computedImageUrl) {
-      LOADED_LOGO_CACHE.add(computedImageUrl);
-    }
-    setStatus('loaded');
-    onLoadComplete?.();
-  };
-
-  const handleImageError = () => {
-    setStatus('error');
-  };
+    setHasError(false);
+  }, [computedImageUrl]);
 
   const sizeClasses = {
     xs: 'h-6 w-6 text-[10px] rounded-lg',
@@ -305,14 +244,6 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     xl: 'h-10 w-10',
   };
 
-  const ghostIconSizes = {
-    xs: 'h-2.5 w-2.5',
-    sm: 'h-3.5 w-3.5',
-    md: 'h-5 w-5',
-    lg: 'h-6 w-6',
-    xl: 'h-8 w-8',
-  };
-
   const computedInitials =
     initials ||
     (brandName
@@ -324,108 +255,45 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
           .toUpperCase()
       : normalizedSlug.slice(0, 2).toUpperCase() || 'CP');
 
-  const isLoaded = status === 'loaded';
-  const isError = status === 'error';
-  const isLoading = status === 'loading';
   const accessibleAlt = alt || `${brandName || 'Brand'} logo`;
+  const showFallback = !computedImageUrl || hasError;
 
   return (
     <motion.div
-      role="img"
-      aria-label={accessibleAlt}
-      aria-busy={isLoading}
       whileHover={{ scale: 1.05 }}
       whileTap={{ scale: 0.96 }}
       transition={{ type: 'spring', stiffness: 400, damping: 25 }}
       className={cn(
         'relative inline-flex shrink-0 items-center justify-center overflow-hidden select-none',
         borderless
-          ? 'border-0 bg-transparent shadow-none rounded-none'
+          ? 'border-0 bg-transparent shadow-none rounded-lg'
           : 'rounded-xl border border-border/80 bg-white dark:bg-zinc-900 shadow-2xs',
         sizeClasses[size],
         className
       )}
     >
-      {/* 1. Typographic Monogram Fallback Layer (Displayed if image fails or is absent) */}
-      <AnimatePresence>
-        {isError && (
-          <motion.span
-            initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.9 }}
-            transition={{ duration: 0.2 }}
-            aria-hidden={!isError}
-            className={cn(
-              'absolute inset-0 flex h-full w-full items-center justify-center font-display font-black tracking-tight select-none',
-              colorClass || brandInfo?.defaultColor || 'bg-blue-600 text-white'
-            )}
-          >
-            {computedInitials}
-          </motion.span>
-        )}
-      </AnimatePresence>
-
-      {/* 2. Progressive Low-Resolution Backdrop Preview (Visible during progressive fetch) */}
-      {lowResPlaceholderUrl && !isError && (
-        <img
-          src={lowResPlaceholderUrl}
-          alt=""
-          aria-hidden="true"
+      {showFallback ? (
+        <span
           className={cn(
-            'absolute inset-0 m-auto object-contain filter blur-xs transition-opacity duration-300 pointer-events-none',
-            imgSizes[size],
-            isLoaded ? 'opacity-0' : 'opacity-35'
+            'flex h-full w-full items-center justify-center font-display font-black tracking-tight select-none',
+            colorClass || brandInfo?.defaultColor || 'bg-blue-600 text-white'
           )}
-          referrerPolicy="no-referrer"
-          loading="eager"
-        />
-      )}
-
-      {/* 3. Skeleton Screen Transition Layer (Shimmer sweep wave with animated pulse) */}
-      <AnimatePresence>
-        {showSkeleton && isLoading && (
-          <motion.div
-            aria-hidden="true"
-            initial={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.28, ease: 'easeOut' }}
-            className="absolute inset-0 z-10 flex items-center justify-center skeleton-shimmer"
-          >
-            {/* Subtle ghost geometric silhouette representing incoming brand asset */}
-            <motion.div
-              animate={{ opacity: [0.35, 0.7, 0.35], scale: [0.97, 1.03, 0.97] }}
-              transition={{ repeat: Infinity, duration: 1.6, ease: 'easeInOut' }}
-              className={cn(
-                'rounded-md bg-slate-400/20 dark:bg-slate-500/25',
-                ghostIconSizes[size]
-              )}
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* 4. Progressive High-Resolution Image Layer */}
-      {computedImageUrl && !isError && (
-        <motion.img
-          ref={imgRef}
+        >
+          {computedInitials}
+        </span>
+      ) : (
+        <img
+          key={computedImageUrl}
           src={computedImageUrl}
           alt={accessibleAlt}
-          initial={{ opacity: 0, scale: 0.88, filter: 'blur(4px)' }}
-          animate={{
-            opacity: isLoaded ? 1 : 0,
-            scale: isLoaded ? 1 : 0.88,
-            filter: isLoaded ? 'blur(0px)' : 'blur(4px)',
-          }}
-          transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
           className={cn(
-            'relative z-20 object-contain',
+            'object-contain',
             borderless ? 'h-full w-full' : imgSizes[size]
           )}
           referrerPolicy="no-referrer"
           loading={eager ? 'eager' : 'lazy'}
           decoding="async"
-          onLoad={handleImageLoad}
-          onError={handleImageError}
+          onError={() => setHasError(true)}
         />
       )}
     </motion.div>

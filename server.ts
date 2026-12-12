@@ -4,6 +4,12 @@ import type { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  searchBrandIcons,
+  fetchProxiedBrandIcon,
+  type BrandIconFilterSource,
+} from './server/brandIcons';
+import { createRateLimiter, registerAdminAuthRoutes } from './server/adminAuth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,15 +22,92 @@ async function startServer() {
   // Trust Heroku's reverse proxy router for accurate protocol/IP headers
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use(express.json());
+  app.use(express.json({ limit: '100kb' }));
 
-  // Health check endpoint for Heroku and uptime monitors
+  // Baseline browser security headers (intentionally omits X-Frame-Options for embedded preview support)
+  app.use((_req: Request, res: Response, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
+
+  // Health check endpoint for uptime monitors
   app.get('/api/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({
       status: 'ok',
-      environment: isProduction ? 'production' : 'development',
       uptime: Math.floor(process.uptime()),
     });
+  });
+
+  // Server-side admin console authentication endpoints
+  registerAdminAuthRoutes(app);
+
+  // Per-IP rate limit on brand icon lookup/proxy endpoints
+  const brandIconsRateLimit = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 120,
+    message: 'Too many icon requests. Please pause briefly and try again.',
+  });
+  app.use('/api/brand-icons', brandIconsRateLimit);
+
+  // Open-source brand icon search (Dashboard Icons, LobeHub AI, Simple Icons)
+  app.get('/api/brand-icons/search', async (req: Request, res: Response) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const rawSource = typeof req.query.source === 'string' ? req.query.source.toLowerCase() : 'all';
+      const validSources: ReadonlySet<string> = new Set(['all', 'dashboard', 'lobehub', 'simple']);
+      if (!validSources.has(rawSource)) {
+        res.status(400).json({ error: 'Invalid source filter.' });
+        return;
+      }
+      const rawLimit = Number(req.query.limit);
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 80) : 48;
+
+      const result = await searchBrandIcons(q, rawSource as BrandIconFilterSource, limit);
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).json(result);
+    } catch (err: unknown) {
+      const statusCode = (err as Error & { statusCode?: number })?.statusCode || 502;
+      const message =
+        err instanceof Error && err.message ? err.message : 'Failed to search brand icons.';
+      console.error('[BrandIcons Search Error]', err);
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  // Same-origin brand icon proxy for safe canvas rendering without CORS issues
+  app.get('/api/brand-icons/asset', async (req: Request, res: Response) => {
+    try {
+      const { body, contentType, isSvg } = await fetchProxiedBrandIcon({
+        source: req.query.source,
+        slug: req.query.slug,
+        format: req.query.format,
+        color: req.query.color,
+      });
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      if (isSvg) {
+        res.setHeader(
+          'Content-Security-Policy',
+          "default-src 'none'; sandbox; style-src 'unsafe-inline'"
+        );
+      }
+      res.status(200).send(body);
+    } catch (err: unknown) {
+      const statusCode = (err as Error & { statusCode?: number })?.statusCode || 502;
+      const message =
+        err instanceof Error && err.message ? err.message : 'Failed to fetch brand icon asset.';
+      if (statusCode >= 500) {
+        console.error('[BrandIcons Asset Error]', err);
+      }
+      res.status(statusCode).json({ error: message });
+    }
   });
 
   if (!isProduction) {

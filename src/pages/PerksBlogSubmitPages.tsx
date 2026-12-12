@@ -25,8 +25,13 @@ import {
 } from '../components/ui/shadcn';
 import { CustomDropdown } from '../components/CustomDropdown';
 import { BrandLogo } from '../components/BrandLogo';
-import { PerkItem, BlogArticle, Deal, Category } from '../data/mockData';
+import { PerkItem, BlogArticle, Deal, Category } from '../types';
 import { DealCard } from '../components/DealCard';
+import { submitCommunityDealToSupabase } from '../lib/supabaseService';
+import { submitToFormspree } from '../lib/formspree';
+import { PerksSkeleton } from '../components/DealGridSkeleton';
+import { useDealsLoading } from '../context/DealsLoadingContext';
+import { normalizeSubmittedUrl } from '../utils/url';
 
 // ============================================================================
 // PAGE 7: STARTUP & STUDENT PERKS PAGE (/perks)
@@ -46,12 +51,17 @@ export const PerksPage: React.FC<PerksPageProps> = ({
   onRevealDeal,
 }) => {
   const [activeTab, setActiveTab] = useState<'startup' | 'student'>('startup');
+  const { isGlobalLoading } = useDealsLoading();
 
   const filteredPerks = perks.filter((p) => p.programType === activeTab);
 
   const handleClaimPerk = (perk: PerkItem) => {
     const matchedDeal = deals.find((d) => d.slug === perk.dealSlug) || deals[0];
-    onNavigate(`/deals/${matchedDeal.slug}`);
+    if (matchedDeal) {
+      onNavigate(`/deals/${matchedDeal.slug}`);
+    } else {
+      onNavigate(`/brands/${perk.brandSlug}`);
+    }
   };
 
   return (
@@ -114,6 +124,10 @@ export const PerksPage: React.FC<PerksPageProps> = ({
         </div>
       </div>
 
+      {isGlobalLoading && perks.length === 0 ? (
+        <PerksSkeleton />
+      ) : (
+      <>
       {/* Program Matrix Table */}
       <div className="space-y-4">
         <div className="flex items-center justify-between">
@@ -145,7 +159,7 @@ export const PerksPage: React.FC<PerksPageProps> = ({
                 <tr key={perk.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors">
                   <td className="py-3.5 px-4">
                     <div className="flex items-center gap-3">
-                      <BrandLogo brandSlug={perk.brandSlug} brandName={perk.brandName} initials={perk.brandInitials} size="sm" />
+                      <BrandLogo brandSlug={perk.brandSlug} brandName={perk.brandName} logoUrl={perk.logoUrl} initials={perk.brandInitials} size="sm" />
                       <div>
                         <p className="font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">{perk.brandName}</p>
                         <p className="text-xs text-slate-500 whitespace-nowrap">{perk.programTitle}</p>
@@ -198,6 +212,7 @@ export const PerksPage: React.FC<PerksPageProps> = ({
                     <BrandLogo
                       brandSlug={perk.brandSlug}
                       brandName={perk.brandName}
+                      logoUrl={perk.logoUrl}
                       initials={perk.brandInitials}
                       colorClass={perk.brandColor}
                       size="md"
@@ -248,6 +263,8 @@ export const PerksPage: React.FC<PerksPageProps> = ({
           ))}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };
@@ -632,6 +649,8 @@ export const SubmitAndAdvertisePage: React.FC<SubmitAndAdvertisePageProps> = ({
     initialTab === 'advertise' ? 'advertise' : 'submit'
   );
   const [submitted, setSubmitted] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const [form, setForm] = useState({
     brandName: '',
@@ -644,42 +663,69 @@ export const SubmitAndAdvertisePage: React.FC<SubmitAndAdvertisePageProps> = ({
     contactEmail: '',
   });
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (form.brandName && form.title && form.valueBadge && form.code) {
-      if (onAddDeal) {
-        const newDeal: Deal = {
-          id: `deal-user-${Date.now()}`,
-          title: form.title,
-          slug: form.title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-          brandSlug: form.brandName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-          brandName: form.brandName,
-          brandInitials: form.brandName.slice(0, 2).toUpperCase(),
-          brandColor: 'bg-blue-600',
-          logoUrl: '',
-          categorySlug: form.categorySlug,
-          categoryName: form.categorySlug === 'ai-tools' ? 'AI Tools' : 'Developer Tools',
-          dealType: 'Promo Codes',
-          valueBadge: form.valueBadge,
-          discountPercent: 50,
-          hasFreeTrial: false,
-          code: form.code,
-          isCodeRequired: true,
-          officialUrl: form.officialUrl || 'https://example.com',
-          shortDescription: form.shortDescription || 'Community submitted deal verified by Couponify.',
-          verifiedAgo: 'Just now',
-          verifiedTimestamp: Date.now(),
-          expiresAt: 'December 2026',
-          clicks: 1,
-          views: 5,
-          successRate: 100,
-          eligibility: ['Valid for new customer sign-ups.'],
-          redemptionSteps: ['Apply code during checkout.'],
-        };
-        onAddDeal(newDeal);
-      }
-      setSubmitted(true);
+    const brandName = form.brandName.trim();
+    const title = form.title.trim();
+    const valueBadge = form.valueBadge.trim();
+    const code = form.code.trim();
+    const shortDescription = form.shortDescription.trim();
+    const contactEmail = form.contactEmail.trim();
+    const rawUrl = form.officialUrl.trim();
+
+    if (!brandName || !title || !valueBadge || !code || isSubmitting) {
+      return;
     }
+
+    let safeOfficialUrl = '';
+    if (rawUrl) {
+      const normalized = normalizeSubmittedUrl(rawUrl);
+      if (!normalized) {
+        setSubmitError('Please enter a valid http:// or https:// website URL.');
+        return;
+      }
+      safeOfficialUrl = normalized;
+    }
+
+    setIsSubmitting(true);
+    setSubmitError(null);
+    const dealId = `deal-user-${Date.now()}`;
+
+    const [formspreeRes, supabaseSaved] = await Promise.all([
+      submitToFormspree({
+        _subject: `New Deal Submission: ${brandName} (${valueBadge})`,
+        formType: 'Promo Code Submission',
+        brandName,
+        title,
+        valueBadge,
+        code,
+        categorySlug: form.categorySlug,
+        officialUrl: safeOfficialUrl || 'Not provided',
+        shortDescription: shortDescription || 'Community submitted deal pending verification.',
+        email: contactEmail || undefined,
+      }),
+      submitCommunityDealToSupabase({
+        brand_name: brandName,
+        title,
+        value_badge: valueBadge,
+        code,
+        category_slug: form.categorySlug,
+        official_url: safeOfficialUrl,
+        short_description: shortDescription || 'Community submitted deal pending verification.',
+        contact_email: contactEmail,
+        deal_id: dealId,
+      }).catch(() => false),
+    ]);
+
+    setIsSubmitting(false);
+
+    if (!formspreeRes.ok && !supabaseSaved) {
+      setSubmitError(formspreeRes.error || 'Failed to submit deal. Please try again.');
+      return;
+    }
+
+    void onAddDeal;
+    setSubmitted(true);
   };
 
   const adPackages = [
@@ -756,16 +802,16 @@ export const SubmitAndAdvertisePage: React.FC<SubmitAndAdvertisePageProps> = ({
               <div className="w-12 h-12 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-600 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="h-6 w-6" />
               </div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">Deal Submitted Successfully!</h2>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">Deal Submitted for Review!</h2>
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Our verification team has received your promo code. It has been added to our live directory and will be tested against checkouts.
+                Our verification team has received your submission and placed it in the review queue. Once tested at checkout, it will be published to the live directory.
               </p>
               <Button
                 variant="default"
                 onClick={() => onNavigate('/')}
                 className="h-10 px-5 text-xs rounded-lg mt-2 cursor-pointer"
               >
-                View Live Directory
+                Browse Verified Deals
               </Button>
             </div>
           ) : (
@@ -865,10 +911,25 @@ export const SubmitAndAdvertisePage: React.FC<SubmitAndAdvertisePageProps> = ({
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Your Contact Email (Optional)
+                </label>
+                <input
+                  type="email"
+                  name="email"
+                  value={form.contactEmail}
+                  onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
+                  placeholder="you@company.com (for verification status updates)"
+                  className="w-full h-10 px-3.5 rounded-lg sm:rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus-visible:ring-2 focus-visible:ring-[#1565FF]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Deal Details & Eligibility
                 </label>
                 <textarea
                   rows={3}
+                  name="shortDescription"
                   value={form.shortDescription}
                   onChange={(e) => setForm({ ...form, shortDescription: e.target.value })}
                   placeholder="Any restrictions, eligible tiers, or expiration rules..."
@@ -876,12 +937,17 @@ export const SubmitAndAdvertisePage: React.FC<SubmitAndAdvertisePageProps> = ({
                 />
               </div>
 
+              {submitError && (
+                <p className="text-xs text-red-600 dark:text-red-400 font-medium">{submitError}</p>
+              )}
+
               <button
                 type="submit"
-                className="h-10 px-6 rounded-lg sm:rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs sm:text-sm inline-flex items-center gap-2 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#1565FF]"
+                disabled={isSubmitting}
+                className="h-10 px-6 rounded-lg sm:rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-xs sm:text-sm inline-flex items-center gap-2 transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-[#1565FF]"
               >
                 <Send className="h-4 w-4" />
-                <span>Submit Deal for Review</span>
+                <span>{isSubmitting ? 'Submitting Deal...' : 'Submit Deal for Review'}</span>
               </button>
             </form>
           )}

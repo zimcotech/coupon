@@ -17,12 +17,12 @@ import { CustomDropdown } from '../components/CustomDropdown';
 import { BrandLogo } from '../components/BrandLogo';
 import { CategoryBadge } from '../components/CategoryBadge';
 import { DealCard } from '../components/DealCard';
-import { DealGridSkeleton } from '../components/DealGridSkeleton';
+import { DealGridSkeleton, BrandDirectorySkeleton } from '../components/DealGridSkeleton';
 import { useDealsLoading } from '../context/DealsLoadingContext';
 import { useIntersectionObserver } from '../hooks/useIntersectionObserver';
 import { motion, AnimatePresence } from 'framer-motion';
 import { dealGridContainerVariants } from '../utils/motionVariants';
-import { Deal, Brand, Category } from '../data/mockData';
+import { Deal, Brand, Category } from '../types';
 
 interface SearchPageProps {
   deals: Deal[];
@@ -52,7 +52,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Global Deals Loading Hook
-  const { isSectionLoading, triggerLazyFetch } = useDealsLoading();
+  const { isGlobalLoading, isSectionLoading, triggerLazyFetch } = useDealsLoading();
 
   // Scroll-based loading trigger for deals grid
   const [dealGridRef, dealGridVisible] = useIntersectionObserver<HTMLDivElement>({
@@ -79,18 +79,25 @@ export const SearchPage: React.FC<SearchPageProps> = ({
     inputRef.current?.focus();
   }, []);
 
-  const trendingTags = [
-    'OpenAI',
-    'Google Workspace',
-    'Canva',
-    'Cloudways',
-    'Vultr',
-    'ElevenLabs',
-    'Free Credits',
-    'Student Deals',
-    'Black Friday',
-    'Discord',
-  ];
+  const trendingTags = useMemo(() => {
+    const tags: string[] = [];
+    const seen = new Set<string>();
+    for (const b of brands) {
+      if (b.name && !seen.has(b.name)) {
+        seen.add(b.name);
+        tags.push(b.name);
+      }
+      if (tags.length >= 6) break;
+    }
+    for (const c of categories) {
+      if (c.name && !seen.has(c.name)) {
+        seen.add(c.name);
+        tags.push(c.name);
+      }
+      if (tags.length >= 10) break;
+    }
+    return tags;
+  }, [brands, categories]);
 
   const q = query.trim().toLowerCase();
 
@@ -283,15 +290,25 @@ export const SearchPage: React.FC<SearchPageProps> = ({
       {/* Results Content */}
       <div className="space-y-8">
         {/* 1. Brands Section (if activeTab is 'all' or 'brands') */}
-        {(activeTab === 'all' || activeTab === 'brands') && matchingBrands.length > 0 && (
+        {(activeTab === 'all' || activeTab === 'brands') && (matchingBrands.length > 0 || isGlobalLoading) && (
           <div className="space-y-3.5">
             <div className="flex items-center justify-between">
               <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <Crown className="w-4 h-4 text-blue-600" />
-                <span>Matching Brands ({matchingBrands.length})</span>
+                <span>
+                  {isGlobalLoading && matchingBrands.length === 0
+                    ? 'Matching Brands'
+                    : `Matching Brands (${matchingBrands.length})`}
+                </span>
               </h2>
             </div>
 
+            {isGlobalLoading && matchingBrands.length === 0 ? (
+              <BrandDirectorySkeleton
+                count={4}
+                gridColsClass="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3"
+              />
+            ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
               {paginatedBrands.map((brand) => (
                 <div
@@ -303,6 +320,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                     <BrandLogo
                       brandSlug={brand.slug}
                       brandName={brand.name}
+                      logoUrl={brand.logoUrl}
                       initials={brand.initials}
                       colorClass={brand.colorClass}
                       size="sm"
@@ -324,6 +342,7 @@ export const SearchPage: React.FC<SearchPageProps> = ({
                 </div>
               ))}
             </div>
+            )}
 
             {matchingBrands.length > brandPageSize && (
               <Pagination
@@ -344,12 +363,16 @@ export const SearchPage: React.FC<SearchPageProps> = ({
         )}
 
         {/* 2. Deals Section (if activeTab is 'all' or 'deals') */}
-        {(activeTab === 'all' || activeTab === 'deals') && matchingDeals.length > 0 && (
+        {(activeTab === 'all' || activeTab === 'deals') && (matchingDeals.length > 0 || isSectionLoading('search-deals')) && (
           <div ref={dealGridRef} className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <Tag className="w-4 h-4 text-blue-600" />
-                <span>Matching Verified Deals ({matchingDeals.length})</span>
+                <span>
+                  {isGlobalLoading && matchingDeals.length === 0
+                    ? 'Matching Verified Deals'
+                    : `Matching Verified Deals (${matchingDeals.length})`}
+                </span>
               </h2>
             </div>
 
@@ -401,8 +424,8 @@ export const SearchPage: React.FC<SearchPageProps> = ({
           </div>
         )}
 
-        {/* 3. Empty State (When no deals or brands match) */}
-        {totalResults === 0 && (
+        {/* 3. Empty State (When no deals or brands match and not loading) */}
+        {!isGlobalLoading && !isSectionLoading('search-deals') && totalResults === 0 && (
           <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-12 text-center space-y-4">
             <Search className="h-10 w-10 text-slate-400 mx-auto" />
             <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">

@@ -7,7 +7,7 @@ import {
   Sparkles,
   Layers,
 } from 'lucide-react';
-import { Deal } from '../data/mockData';
+import { Deal } from '../types';
 import { useSavedDeals } from '../context/SavedDealsContext';
 import { Button, Breadcrumb, Pagination } from '../components/ui/shadcn';
 import { DealCard } from '../components/DealCard';
@@ -33,7 +33,7 @@ export const SavedDealsPage: React.FC<SavedDealsPageProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(9);
-  const { isSectionLoading, triggerLazyFetch } = useDealsLoading();
+  const { isGlobalLoading, isSectionLoading, triggerLazyFetch } = useDealsLoading();
 
   // Scroll-based loading trigger for Saved Deals grid
   const [savedGridRef, savedGridVisible] = useIntersectionObserver<HTMLDivElement>({
@@ -125,7 +125,9 @@ export const SavedDealsPage: React.FC<SavedDealsPageProps> = ({
         )}
       </div>
 
-      {savedDeals.length === 0 ? (
+      {isGlobalLoading && allDeals.length === 0 ? (
+        <DealGridSkeleton count={Math.max(savedDealIds.length, 6)} />
+      ) : savedDeals.length === 0 ? (
         /* Empty State */
         <div className="rounded-xl sm:rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-8 sm:p-14 text-center space-y-4 max-w-xl mx-auto">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400">

@@ -12,7 +12,6 @@ import {
   ExternalLink,
   Mail,
   ShieldCheck,
-  Send,
   Crown,
   Compass,
   GraduationCap,
@@ -23,7 +22,10 @@ import {
   SlidersHorizontal,
   Sparkles,
   ArrowUpRight,
+  Snowflake,
+  X,
 } from 'lucide-react';
+import { ChristmasSnowfall, ChristmasLightsGarland } from './ChristmasOverlay';
 import {
   Button,
   Dialog,
@@ -33,16 +35,20 @@ import {
   Sheet,
   cn,
 } from './ui/shadcn';
+import { sanitizeExternalUrl, sanitizeLinkUrl } from '../utils/url';
 import { BrandLogo } from './BrandLogo';
 import { CategoryBadge } from './CategoryBadge';
 import { CookieConsent, openCookiePreferences } from './CookieConsent';
-import { Deal, Brand, Category, BlogArticle, TopBannerConfig, hasCouponCode } from '../data/mockData';
+import { Deal, Brand, Category, BlogArticle, TopBannerConfig, hasCouponCode } from '../types';
+import { formatVerifiedAgo, formatVerifiedExactDate, toIsoTimestamp } from '../utils/time';
 
 interface LayoutShellProps {
   currentPath: string;
   onNavigate: (path: string) => void;
   darkMode: boolean;
   onToggleDarkMode: () => void;
+  christmasMode?: boolean;
+  onToggleChristmasMode?: () => void;
   deals: Deal[];
   brands: Brand[];
   categories: Category[];
@@ -61,6 +67,8 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   onNavigate,
   darkMode,
   onToggleDarkMode,
+  christmasMode = false,
+  onToggleChristmasMode,
   deals,
   brands,
   categories,
@@ -73,6 +81,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [categoriesDrawerOpen, setCategoriesDrawerOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [holidayStripDismissed, setHolidayStripDismissed] = useState(false);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -132,7 +141,39 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   ];
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50/50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased selection:bg-blue-500/20 selection:text-blue-600">
+    <div className="min-h-screen flex flex-col bg-slate-50/50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased selection:bg-blue-500/20 selection:text-blue-600 transition-colors">
+      {christmasMode && <ChristmasSnowfall darkMode={darkMode} />}
+
+      {/* Seasonal Holiday Ribbon (only shown when no custom admin banner is active) */}
+      {christmasMode && (!topBanner || !topBanner.isActive) && !holidayStripDismissed && (
+        <aside
+          aria-label="Holiday announcement"
+          className="christmas-holiday-strip w-full text-xs text-white py-2 px-3 sm:px-6 relative z-50 border-b border-amber-300/35"
+        >
+          <div className="w-full max-w-7xl mx-auto flex items-center justify-center gap-2 text-center pr-6 sm:pr-0">
+            <Snowflake className="h-3.5 w-3.5 text-amber-200 shrink-0" aria-hidden="true" />
+            <span className="font-medium text-white/95 truncate">
+              Happy Holidays — Enjoy hand-tested year-end SaaS deals &amp; developer credits
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('/alerts')}
+              className="hidden sm:inline-flex items-center gap-1 font-semibold text-amber-200 hover:text-white underline underline-offset-2 shrink-0 cursor-pointer transition-colors"
+            >
+              Latest drops
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setHolidayStripDismissed(true)}
+            aria-label="Dismiss holiday banner"
+            className="absolute right-2 sm:right-4 top-1/2 -translate-y-1/2 p-1 rounded-md text-white/75 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </aside>
+      )}
+
       {/* Top Banner Layer with External Link Icon */}
       {topBanner && topBanner.isActive && (
         <aside
@@ -143,9 +184,11 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
               ? 'bg-emerald-600 text-white border-b border-emerald-500/40'
               : topBanner.themeStyle === 'amber'
               ? 'bg-amber-600 text-white border-b border-amber-500/40'
+              : topBanner.themeStyle === 'dark'
+              ? 'bg-slate-900 text-white dark:bg-slate-950 border-b border-slate-800'
               : topBanner.themeStyle === 'gradient'
               ? 'bg-gradient-to-r from-blue-700 via-indigo-600 to-purple-700 text-white border-b border-indigo-500/30'
-              : 'bg-slate-900 text-white dark:bg-slate-950 border-b border-slate-800'
+              : 'bg-[#1565FF] text-white border-b border-blue-500/40'
           )}
         >
           <div className="w-full max-w-7xl mx-auto flex items-center justify-center gap-2 sm:gap-3 text-center min-w-0">
@@ -157,48 +200,53 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             <span className="font-medium text-white/90 text-xs truncate max-w-[200px] xs:max-w-xs sm:max-w-none">
               {topBanner.message}
             </span>
-            {topBanner.linkUrl && (
-              <a
-                href={topBanner.linkUrl}
-                target={topBanner.isExternal ? '_blank' : '_self'}
-                rel={topBanner.isExternal ? 'noopener noreferrer' : undefined}
-                onClick={(e) => {
-                  if (topBanner.linkUrl.startsWith('#')) {
-                    e.preventDefault();
-                    if (currentPath !== '/') {
-                      onNavigate('/');
-                      setTimeout(() => {
-                        document.getElementById(topBanner.linkUrl.replace('#', ''))?.scrollIntoView({ behavior: 'smooth' });
-                      }, 150);
-                    } else {
-                      document.getElementById(topBanner.linkUrl.replace('#', ''))?.scrollIntoView({ behavior: 'smooth' });
+            {(() => {
+              const safeBannerHref = sanitizeLinkUrl(topBanner.linkUrl);
+              if (!safeBannerHref) return null;
+              return (
+                <a
+                  href={safeBannerHref}
+                  target={topBanner.isExternal ? '_blank' : '_self'}
+                  rel={topBanner.isExternal ? 'noopener noreferrer' : undefined}
+                  onClick={(e) => {
+                    if (safeBannerHref.startsWith('#')) {
+                      e.preventDefault();
+                      const targetId = safeBannerHref.slice(1);
+                      if (currentPath !== '/') {
+                        onNavigate('/');
+                        setTimeout(() => {
+                          document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth' });
+                        }, 150);
+                      } else {
+                        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth' });
+                      }
+                      return;
                     }
-                    return;
-                  }
-                  if (!topBanner.isExternal && topBanner.linkUrl.startsWith('/')) {
-                    e.preventDefault();
-                    onNavigate(topBanner.linkUrl);
-                  }
-                }}
+                    if (!topBanner.isExternal && safeBannerHref.startsWith('/')) {
+                      e.preventDefault();
+                      onNavigate(safeBannerHref);
+                    }
+                  }}
                 className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 hover:text-blue-200 text-white shrink-0 cursor-pointer text-xs"
               >
                 <span>{topBanner.ctaText || 'Claim Deal'}</span>
                 <ExternalLink className="h-3 w-3 shrink-0" />
               </a>
-            )}
+              );
+            })()}
           </div>
         </aside>
       )}
 
       {/* Top Navbar with Glassmorphism & Tactile Polish */}
-      <header className="sticky top-0 z-40 h-14 sm:h-16 w-full backdrop-blur-md bg-white/90 dark:bg-slate-950/90 border-b border-slate-200/80 dark:border-slate-800/80 px-3.5 sm:px-6 flex items-center justify-between transition-colors shadow-[0_1px_3px_rgba(0,0,0,0.03)] dark:shadow-none">
+      <header className="sticky top-0 z-40 h-16 sm:h-[72px] w-full backdrop-blur-md bg-white/90 dark:bg-slate-950/90 border-b border-slate-200/80 dark:border-slate-800/80 px-3.5 sm:px-6 flex items-center justify-between transition-colors shadow-[0_1px_3px_rgba(0,0,0,0.03)] dark:shadow-none">
         <div className="w-full max-w-7xl mx-auto flex items-center justify-between">
           {/* Left: Hamburger Drawer + Brand Logo */}
-          <div className="flex items-center gap-2.5 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 active:scale-95 transition-all cursor-pointer"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 active:scale-95 transition-all cursor-pointer shrink-0"
               aria-label="Open menu"
             >
               <Menu className="h-5 w-5" />
@@ -207,21 +255,19 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('/')}
-              className="flex items-center gap-2 cursor-pointer group active:scale-[0.98] transition-transform"
+              className="flex items-center cursor-pointer group active:scale-[0.98] transition-transform shrink-0"
               aria-label="Couponify home"
             >
-              <svg
-                viewBox="0 0 32 32"
-                className="h-6 w-6 sm:h-7 sm:w-7 text-blue-600 shrink-0 group-hover:scale-105 transition-transform"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path d="M6 22L16 8L20 14L13 24L6 22Z" fill="currentColor" fillOpacity="0.8" />
-                <path d="M13 24L23 10L27 16L20 26L13 24Z" fill="currentColor" />
-              </svg>
-              <span className="text-xl sm:text-2xl font-extrabold tracking-tight font-display text-slate-900 dark:text-slate-50">
-                Couponify
-              </span>
+              <img
+                src="/assets/aistudio/couponify-website-header-1_ed6fd4f3.png"
+                alt="Couponify"
+                className="h-9 sm:h-14 w-auto object-contain rounded-xl dark:hidden group-hover:scale-[1.02] transition-transform"
+              />
+              <img
+                src="/assets/couponify-logo-dark.png"
+                alt="Couponify"
+                className="hidden dark:block h-9 sm:h-14 w-auto object-contain group-hover:scale-[1.02] transition-transform"
+              />
             </button>
           </div>
 
@@ -242,41 +288,59 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             </button>
           </div>
 
-          {/* Right: Actions (Notification, Categories Grid, Admin, Theme Toggle) with balanced touch spacing */}
-          <div className="flex items-center gap-1 xs:gap-1.5 sm:gap-2">
+          {/* Right: Actions (Notification, Categories Grid, Admin, Seasonal & Theme Toggles) */}
+          <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => onNavigate('/alerts')}
               className={cn(
-                'relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 active:scale-95 cursor-pointer transition-all',
+                'relative w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 active:scale-95 cursor-pointer transition-all',
                 currentPath === '/alerts' && 'bg-blue-50 text-blue-600 dark:bg-blue-950/80 dark:text-blue-400'
               )}
               aria-label="Recent deals"
               title="Recent Deal Alerts"
             >
-              <Bell className="h-5 w-5" />
-              <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-blue-600" />
+              <Bell className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
+              <span className="absolute top-1.5 right-1.5 sm:top-2 sm:right-2 h-2 w-2 rounded-full bg-blue-600" />
             </button>
 
             <button
               type="button"
               onClick={() => setCategoriesDrawerOpen(true)}
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 active:scale-95 cursor-pointer transition-all"
+              className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 active:scale-95 cursor-pointer transition-all"
               aria-label="Browse Categories"
               title="Browse Categories"
             >
-              <LayoutGrid className="h-5 w-5" />
+              <LayoutGrid className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
             </button>
 
             <button
               type="button"
               onClick={() => onNavigate('/admin')}
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 active:scale-95 cursor-pointer transition-all"
+              className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 active:scale-95 cursor-pointer transition-all"
               aria-label="Admin Management Panel"
               title="Admin Management Panel"
             >
-              <SlidersHorizontal className="h-5 w-5" />
+              <SlidersHorizontal className="h-[18px] w-[18px] sm:h-5 sm:w-5" />
             </button>
+
+            {onToggleChristmasMode && (
+              <button
+                type="button"
+                onClick={onToggleChristmasMode}
+                aria-pressed={christmasMode}
+                aria-label={christmasMode ? 'Disable Christmas theme' : 'Enable Christmas theme'}
+                title={christmasMode ? 'Christmas theme: On' : 'Christmas theme: Off'}
+                className={cn(
+                  'w-8 h-8 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center active:scale-95 cursor-pointer transition-all',
+                  christmasMode
+                    ? 'bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-950/60 dark:text-red-300 dark:hover:bg-red-900/60'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                )}
+              >
+                <Snowflake className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -288,23 +352,22 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             </button>
           </div>
         </div>
+        {christmasMode && <ChristmasLightsGarland />}
       </header>
 
       {/* Main Hamburger Navigation Drawer (Sheet) */}
       <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
-        <div className="flex items-center gap-2 pb-5 border-b border-slate-200 dark:border-slate-800 pr-10">
-          <svg
-            viewBox="0 0 32 32"
-            className="h-6 w-6 text-blue-600 shrink-0"
-            fill="none"
-            xmlns="http://www.w3.org/2000/svg"
-          >
-            <path d="M6 22L16 8L20 14L13 24L6 22Z" fill="currentColor" fillOpacity="0.8" />
-            <path d="M13 24L23 10L27 16L20 26L13 24Z" fill="currentColor" />
-          </svg>
-          <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-50">
-            Couponify
-          </span>
+        <div className="flex items-center pb-5 border-b border-slate-200 dark:border-slate-800 pr-10">
+          <img
+            src="/assets/aistudio/couponify-website-header-1_ed6fd4f3.png"
+            alt="Couponify"
+            className="h-12 w-auto object-contain rounded-xl dark:hidden"
+          />
+          <img
+            src="/assets/couponify-logo-dark.png"
+            alt="Couponify"
+            className="hidden dark:block h-12 w-auto object-contain"
+          />
         </div>
 
         <motion.div
@@ -413,7 +476,6 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 transition-colors truncate">
                   {cat.name}
                 </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">{cat.activeDealsCount} active verified deals</p>
               </div>
               <ArrowRight className="h-4 w-4 text-slate-400 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-transform shrink-0" />
             </motion.button>
@@ -425,7 +487,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
       <main className="flex-1 w-full">{children}</main>
 
       {/* Global Standardized Professional SaaS Footer */}
-      <footer className="border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 pt-16 pb-14 transition-colors">
+      <footer className="relative overflow-hidden border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 pt-16 pb-4 sm:pb-5 transition-colors">
         <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           {/* Main Footer Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-6 gap-10 lg:gap-12 pb-12">
@@ -435,25 +497,19 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('/')}
-                className="flex items-center gap-2.5 cursor-pointer group text-left"
+                className="flex items-center cursor-pointer group text-left"
                 aria-label="Couponify home"
               >
-                <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 group-hover:scale-105 transition-transform shrink-0">
-                  <svg
-                    viewBox="0 0 32 32"
-                    className="h-5 w-5 text-white shrink-0"
-                    fill="none"
-                    xmlns="http://www.w3.org/2000/svg"
-                  >
-                    <path d="M6 22L16 8L20 14L13 24L6 22Z" fill="currentColor" fillOpacity="0.85" />
-                    <path d="M13 24L23 10L27 16L20 26L13 24Z" fill="currentColor" />
-                  </svg>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-                    Couponify
-                  </span>
-                </div>
+                <img
+                  src="/assets/aistudio/couponify-website-header-1_ed6fd4f3.png"
+                  alt="Couponify"
+                  className="h-14 sm:h-16 w-auto object-contain rounded-xl dark:hidden group-hover:scale-[1.02] transition-transform"
+                />
+                <img
+                  src="/assets/couponify-logo-dark.png"
+                  alt="Couponify"
+                  className="hidden dark:block h-14 sm:h-16 w-auto object-contain group-hover:scale-[1.02] transition-transform"
+                />
               </button>
 
               {/* Tagline */}
@@ -461,35 +517,38 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 The ultimate collection of free digital services, developer tools, and exclusive deals.
               </p>
 
-              {/* Social & Community Channels with Telegram Lucide Icon */}
-              <div className="flex items-center gap-2.5 pt-1">
+              {/* Social & Community Icons */}
+              <div className="pt-1 flex items-center gap-2.5">
                 <a
-                  href="https://t.me/couponify"
+                  href="https://t.me/cloudzim"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-9 h-9 rounded-xl flex items-center justify-center border border-slate-200/80 dark:border-slate-800 bg-slate-50 hover:bg-blue-50 dark:bg-slate-900 dark:hover:bg-blue-950/40 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:border-blue-500/40 transition-all cursor-pointer"
-                  aria-label="Telegram"
-                  title="Join our Telegram Channel"
+                  className="group relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-400 hover:border-[#229ED9] hover:bg-[#229ED9] hover:text-white dark:hover:border-[#229ED9] dark:hover:bg-[#229ED9] dark:hover:text-white active:scale-95 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#229ED9] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950"
+                  aria-label="Telegram (@cloudzim)"
                 >
-                  <Send className="h-4 w-4 -rotate-12 translate-x-0.5" />
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    className="h-[17px] w-[17px] -translate-x-[0.5px]"
+                    aria-hidden="true"
+                  >
+                    <path d="M20.665 3.717l-17.73 6.837c-1.21.486-1.203 1.161-.222 1.462l4.552 1.42 10.532-6.645c.498-.303.953-.14.579.192l-8.533 7.701-.314 4.692c.46 0 .663-.211.921-.46l2.211-2.15 4.599 3.397c.848.467 1.457.227 1.668-.785l3.019-14.228c.309-1.239-.473-1.8-1.282-1.434z" />
+                  </svg>
+                  <span className="pointer-events-none absolute -top-9 left-1/2 -translate-x-1/2 translate-y-1 whitespace-nowrap rounded-lg bg-slate-900 dark:bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-white dark:text-slate-900 opacity-0 shadow-sm transition-all duration-150 group-hover:opacity-100 group-hover:translate-y-0 group-focus-visible:opacity-100 group-focus-visible:translate-y-0">
+                    Telegram
+                  </span>
                 </a>
+
                 <a
-                  href="mailto:support@couponify.io"
-                  className="w-9 h-9 rounded-xl flex items-center justify-center border border-slate-200/80 dark:border-slate-800 bg-slate-50 hover:bg-blue-50 dark:bg-slate-900 dark:hover:bg-blue-950/40 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:border-blue-500/40 transition-all cursor-pointer"
-                  aria-label="Email Support"
-                  title="Contact Support via Email"
+                  href="mailto:support@couponify.co.zw"
+                  className="group relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-400 hover:border-[#1565FF] hover:bg-[#1565FF] hover:text-white dark:hover:border-[#1565FF] dark:hover:bg-[#1565FF] dark:hover:text-white active:scale-95 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1565FF] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950"
+                  aria-label="Email support (support@couponify.co.zw)"
                 >
-                  <Mail className="h-4 w-4" />
+                  <Mail className="h-[17px] w-[17px]" strokeWidth={1.9} aria-hidden="true" />
+                  <span className="pointer-events-none absolute -top-9 left-1/2 -translate-x-1/2 translate-y-1 whitespace-nowrap rounded-lg bg-slate-900 dark:bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-white dark:text-slate-900 opacity-0 shadow-sm transition-all duration-150 group-hover:opacity-100 group-hover:translate-y-0 group-focus-visible:opacity-100 group-focus-visible:translate-y-0">
+                    Email
+                  </span>
                 </a>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/alerts')}
-                  className="w-9 h-9 rounded-xl flex items-center justify-center border border-slate-200/80 dark:border-slate-800 bg-slate-50 hover:bg-blue-50 dark:bg-slate-900 dark:hover:bg-blue-950/40 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:border-blue-500/40 transition-all cursor-pointer"
-                  aria-label="Deal Alerts"
-                  title="Recent Deal Alerts"
-                >
-                  <Bell className="h-4 w-4" />
-                </button>
               </div>
             </div>
 
@@ -739,6 +798,16 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             </p>
           </div>
         </div>
+
+        {/* Understated Footer Watermark */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none select-none w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-8 sm:mt-10 flex justify-center overflow-hidden"
+        >
+          <span className="font-display font-bold lowercase tracking-[-0.04em] leading-[0.9] text-[clamp(3.25rem,14vw,11rem)] bg-gradient-to-b from-slate-900/[0.06] via-slate-900/[0.03] to-transparent dark:from-white/[0.055] dark:via-white/[0.025] dark:to-transparent bg-clip-text text-transparent whitespace-nowrap pb-1">
+            couponify
+          </span>
+        </div>
       </footer>
 
       {/* Global Interactive "Reveal Code / Claim Deal" Modal */}
@@ -750,6 +819,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 <BrandLogo
                   brandSlug={activeModalDeal.brandSlug}
                   brandName={activeModalDeal.brandName}
+                  logoUrl={activeModalDeal.logoUrl}
                   initials={activeModalDeal.brandInitials}
                   colorClass={activeModalDeal.brandColor}
                   size="md"
@@ -761,7 +831,15 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                     </span>
                     <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200/80 dark:border-emerald-800/80 shrink-0">
                       <ShieldCheck className="h-3 w-3" />
-                      {activeModalDeal.verifiedAgo}
+                      <time
+                        dateTime={toIsoTimestamp(activeModalDeal.verifiedTimestamp)}
+                        title={formatVerifiedExactDate(activeModalDeal.verifiedTimestamp)}
+                      >
+                        {formatVerifiedAgo(
+                          activeModalDeal.verifiedTimestamp,
+                          activeModalDeal.verifiedAgo
+                        )}
+                      </time>
                     </span>
                   </div>
                   <div className="flex items-center gap-2 mt-1">
@@ -861,15 +939,17 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                       No promo code needed. Discount is attached directly to the partner link.
                     </p>
                   </div>
-                  <a
-                    href={activeModalDeal.officialUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-10 px-4 font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer shrink-0"
-                  >
-                    <span>Claim Offer</span>
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  </a>
+                  {sanitizeExternalUrl(activeModalDeal.officialUrl) && (
+                    <a
+                      href={sanitizeExternalUrl(activeModalDeal.officialUrl)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-10 px-4 font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer shrink-0"
+                    >
+                      <span>Claim Offer</span>
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </a>
+                  )}
                 </div>
               </div>
             )}
@@ -909,15 +989,17 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
                 View Full Deal Details & Terms →
               </button>
 
-              <a
-                href={activeModalDeal.officialUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg sm:rounded-xl bg-blue-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-blue-700 transition-colors focus-visible:ring-2 focus-visible:ring-[#1565FF]"
-              >
-                Continue to {activeModalDeal.brandName}
-                <ExternalLink className="h-4 w-4" />
-              </a>
+              {sanitizeExternalUrl(activeModalDeal.officialUrl) && (
+                <a
+                  href={sanitizeExternalUrl(activeModalDeal.officialUrl)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-lg sm:rounded-xl bg-blue-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-blue-700 transition-colors focus-visible:ring-2 focus-visible:ring-[#1565FF]"
+                >
+                  Continue to {activeModalDeal.brandName}
+                  <ExternalLink className="h-4 w-4" />
+                </a>
+              )}
             </div>
           </div>
         )}

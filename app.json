@@ -30,6 +30,14 @@
     "APP_URL": {
       "description": "Public Heroku app URL (e.g., https://your-app.herokuapp.com)",
       "required": false
+    },
+    "VITE_SUPABASE_URL": {
+      "description": "Supabase Project URL",
+      "value": "https://lzuadofltvtnmkbxvdvg.supabase.co"
+    },
+    "VITE_SUPABASE_PUBLISHABLE_KEY": {
+      "description": "Supabase Publishable Key",
+      "value": "sb_publishable_JVHvSbfCllHu48Yn4fj2XA_68Q0Id_i"
     }
   }
 }

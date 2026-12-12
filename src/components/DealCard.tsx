@@ -12,8 +12,9 @@ import {
 import { Button, cn } from './ui/shadcn';
 import { BrandLogo } from './BrandLogo';
 import { CategoryBadge } from './CategoryBadge';
-import { Deal, hasCouponCode } from '../data/mockData';
+import { Deal, hasCouponCode } from '../types';
 import { dealCardItemVariants, springTransition } from '../utils/motionVariants';
+import { formatVerifiedAgo, formatVerifiedExactDate, toIsoTimestamp } from '../utils/time';
 
 export interface DealCardProps extends HTMLMotionProps<'div'> {
   deal: Deal;
@@ -62,6 +63,7 @@ export const DealCard: React.FC<DealCardProps> = ({
                 <BrandLogo
                   brandSlug={deal.brandSlug}
                   brandName={deal.brandName}
+                  logoUrl={deal.logoUrl}
                   initials={deal.brandInitials}
                   colorClass={deal.brandColor}
                   size="sm"
@@ -139,7 +141,12 @@ export const DealCard: React.FC<DealCardProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs font-medium text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-              <span>{deal.verifiedAgo}</span>
+              <time
+                dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+              >
+                {formatVerifiedAgo(deal.verifiedTimestamp, deal.verifiedAgo)}
+              </time>
             </span>
 
             <div className="flex items-center gap-3 tabular-nums text-xs">

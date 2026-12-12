@@ -14,9 +14,11 @@ import {
 } from 'lucide-react';
 import { Breadcrumb, Pagination, cn } from '../components/ui/shadcn';
 import { BrandLogo } from '../components/BrandLogo';
+import { ProgressiveImage } from '../components/ProgressiveImage';
 import { ShareArticleToolbar } from '../components/ShareArticleToolbar';
 import { RichArticleRenderer } from '../components/RichArticleRenderer';
-import { BlogArticle, Deal, hasCouponCode } from '../data/mockData';
+import { BlogArticle, Deal, hasCouponCode } from '../types';
+import { formatVerifiedExactDate, formatVerifiedLabel, toIsoTimestamp } from '../utils/time';
 
 export interface BlogPageProps {
   articles: BlogArticle[];
@@ -71,12 +73,11 @@ export const BlogPage: React.FC<BlogPageProps> = ({
       setMeta('name', 'twitter:title', activeArticle.metaTitle || activeArticle.title);
       setMeta('name', 'twitter:description', metaDesc);
 
-      const coverImg =
-        activeArticle.metaImage ||
-        activeArticle.coverImage ||
-        'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80';
-      setMeta('property', 'og:image', coverImg);
-      setMeta('name', 'twitter:image', coverImg);
+      const coverImg = activeArticle.metaImage || activeArticle.coverImage || '';
+      if (coverImg) {
+        setMeta('property', 'og:image', coverImg);
+        setMeta('name', 'twitter:image', coverImg);
+      }
     }
   }, [activeArticle]);
 
@@ -170,11 +171,12 @@ export const BlogPage: React.FC<BlogPageProps> = ({
               {/* Cover Image */}
               {activeArticle.coverImage && (
                 <div className="rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-2xs">
-                  <img
+                  <ProgressiveImage
                     src={activeArticle.coverImage}
                     alt={activeArticle.title}
-                    className="w-full h-56 sm:h-80 lg:h-96 object-cover"
-                    loading="lazy"
+                    eager
+                    containerClassName="w-full h-56 sm:h-80 lg:h-96"
+                    className="w-full h-full object-cover"
                   />
                 </div>
               )}
@@ -293,12 +295,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({
                   </h2>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {relatedDeals.map((deal) => {
-                    const cleanedVerifiedAgo = (deal.verifiedAgo || 'recently')
-                      .replace(/^Verified\s*/i, '')
-                      .trim();
-
-                    return (
+                  {relatedDeals.map((deal) => (
                       <div
                         key={deal.id}
                         onClick={() => onRevealDeal(deal)}
@@ -310,6 +307,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({
                             <BrandLogo
                               brandSlug={deal.brandSlug}
                               brandName={deal.brandName}
+                              logoUrl={deal.logoUrl}
                               initials={deal.brandInitials}
                               colorClass={deal.brandColor}
                               size="md"
@@ -326,7 +324,16 @@ export const BlogPage: React.FC<BlogPageProps> = ({
                               </div>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
                                 <ShieldCheck className="h-3 w-3 text-emerald-500 shrink-0" />
-                                <span>Verified {cleanedVerifiedAgo}</span>
+                                <time
+                                  dateTime={toIsoTimestamp(deal.verifiedTimestamp)}
+                                  title={formatVerifiedExactDate(deal.verifiedTimestamp)}
+                                >
+                                  {formatVerifiedLabel(
+                                    deal.verifiedTimestamp,
+                                    'Verified',
+                                    deal.verifiedAgo
+                                  )}
+                                </time>
                               </p>
                             </div>
                           </div>
@@ -357,8 +364,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({
                           </button>
                         </div>
                       </div>
-                    );
-                  })}
+                  ))}
                 </div>
               </section>
             )}
@@ -400,11 +406,16 @@ export const BlogPage: React.FC<BlogPageProps> = ({
                       {/* Thumbnail or Fallback */}
                       <div className="w-18 h-18 sm:w-20 sm:h-20 rounded-xl overflow-hidden shrink-0 bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70 relative">
                         {other.coverImage ? (
-                          <img
+                          <ProgressiveImage
                             src={other.coverImage}
                             alt={other.title}
+                            containerClassName="w-full h-full"
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                            loading="lazy"
+                            fallback={
+                              <div className="w-full h-full bg-gradient-to-br from-blue-500/10 via-indigo-500/10 to-purple-500/10 flex items-center justify-center text-blue-600">
+                                <BookOpen className="h-6 w-6 opacity-60" />
+                              </div>
+                            }
                           />
                         ) : (
                           <div className="w-full h-full bg-gradient-to-br from-blue-500/10 via-indigo-500/10 to-purple-500/10 flex items-center justify-center text-blue-600">
@@ -580,13 +591,13 @@ export const BlogPage: React.FC<BlogPageProps> = ({
                 {/* Cover Image or Fallback Header Banner */}
                 {article.coverImage ? (
                   <div className="h-44 sm:h-48 w-full overflow-hidden bg-slate-100 dark:bg-slate-950 border-b border-slate-100 dark:border-slate-800 relative">
-                    <img
+                    <ProgressiveImage
                       src={article.coverImage}
                       alt={article.title}
+                      containerClassName="w-full h-full"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      loading="lazy"
                     />
-                    <div className="absolute top-3 left-3">
+                    <div className="absolute top-3 left-3 z-20">
                       <span className="font-semibold text-[11px] text-blue-700 dark:text-blue-300 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 shadow-2xs">
                         {article.category}
                       </span>

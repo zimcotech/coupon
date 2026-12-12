@@ -8,6 +8,8 @@ import {
   ArrowUpRight,
 } from 'lucide-react';
 import { cn } from './ui/shadcn';
+import { ProgressiveImage } from './ProgressiveImage';
+import { sanitizeExternalUrl } from '../utils/url';
 
 interface RichArticleRendererProps {
   content: string;
@@ -129,8 +131,9 @@ export const RichArticleRenderer: React.FC<RichArticleRendererProps> = ({
 
       // Convert https://couponify.app/... to internal SPA route if applicable
       const normalizedUrl = rawUrl.replace(/^https?:\/\/(www\.)?couponify\.app/i, '');
-      const isInternal =
-        (normalizedUrl.startsWith('/') || rawUrl.startsWith('#')) && Boolean(onNavigate);
+      const isSafeInternalPath =
+        normalizedUrl.startsWith('/') && !normalizedUrl.startsWith('//') && !normalizedUrl.startsWith('/\\');
+      const isInternal = (isSafeInternalPath || rawUrl.startsWith('#')) && Boolean(onNavigate);
 
       if (rawUrl.startsWith('#')) {
         const targetId = rawUrl.slice(1);
@@ -160,18 +163,27 @@ export const RichArticleRenderer: React.FC<RichArticleRendererProps> = ({
           </button>
         );
       } else {
-        parts.push(
-          <a
-            key={`link-${match.index}`}
-            href={rawUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 underline underline-offset-4 decoration-blue-400/50 hover:decoration-blue-600 inline-flex items-center gap-1 cursor-pointer transition-colors"
-          >
-            <span>{renderInlineFormatting(anchorText)}</span>
-            <ExternalLink className="h-3 w-3 inline-block shrink-0 opacity-70" />
-          </a>
-        );
+        const safeHref = sanitizeExternalUrl(rawUrl);
+        if (safeHref) {
+          parts.push(
+            <a
+              key={`link-${match.index}`}
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 underline underline-offset-4 decoration-blue-400/50 hover:decoration-blue-600 inline-flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <span>{renderInlineFormatting(anchorText)}</span>
+              <ExternalLink className="h-3 w-3 inline-block shrink-0 opacity-70" />
+            </a>
+          );
+        } else {
+          parts.push(
+            <span key={`link-${match.index}`} className="font-medium text-slate-700 dark:text-slate-300">
+              {renderInlineFormatting(anchorText)}
+            </span>
+          );
+        }
       }
 
       lastIdx = match.index + match[0].length;
@@ -419,11 +431,11 @@ export const RichArticleRenderer: React.FC<RichArticleRendererProps> = ({
       elements.push(
         <figure key={`img-${elements.length}`} className="my-6 space-y-2">
           <div className="rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800 bg-slate-100 dark:bg-slate-900">
-            <img
+            <ProgressiveImage
               src={imgUrl}
               alt={altText || 'Article illustration'}
-              className="w-full max-h-96 object-cover"
-              loading="lazy"
+              containerClassName="w-full aspect-video max-h-96"
+              className="w-full h-full object-cover"
             />
           </div>
           {altText && (

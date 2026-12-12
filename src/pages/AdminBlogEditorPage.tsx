@@ -26,8 +26,9 @@ import {
   Copy,
   Layers,
 } from 'lucide-react';
-import { BlogArticle, Deal } from '../data/mockData';
+import { BlogArticle, Deal } from '../types';
 import { RichArticleRenderer } from '../components/RichArticleRenderer';
+import { ProgressiveImage } from '../components/ProgressiveImage';
 import { cn } from '../components/ui/shadcn';
 
 export interface AdminBlogEditorPageProps {
@@ -57,33 +58,25 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
   // Form State
   const [title, setTitle] = useState(existingArticle?.title || '');
   const [slug, setSlug] = useState(existingArticle?.slug || '');
-  const [category, setCategory] = useState(existingArticle?.category || 'AI Tools');
+  const [category, setCategory] = useState(existingArticle?.category || '');
   const [readingTime, setReadingTime] = useState(existingArticle?.readingTime || '5 min read');
   const [publishDate, setPublishDate] = useState(existingArticle?.publishDate || 'Today');
-  const [authorName, setAuthorName] = useState(existingArticle?.authorName || 'Alex Vance');
-  const [authorRole, setAuthorRole] = useState(existingArticle?.authorRole || 'Tech Finance & Cloud Editor');
-  const [authorInitials, setAuthorInitials] = useState(existingArticle?.authorInitials || 'AV');
+  const [authorName, setAuthorName] = useState(existingArticle?.authorName || '');
+  const [authorRole, setAuthorRole] = useState(existingArticle?.authorRole || '');
+  const [authorInitials, setAuthorInitials] = useState(existingArticle?.authorInitials || '');
   const [isFeatured, setIsFeatured] = useState(Boolean(existingArticle?.isFeatured));
 
   // SEO & Social Preview Fields
   const [metaTitle, setMetaTitle] = useState(existingArticle?.metaTitle || existingArticle?.title || '');
   const [metaDescription, setMetaDescription] = useState(
-    existingArticle?.metaDescription ||
-      existingArticle?.excerpt ||
-      'A comprehensive guide with actionable strategies to claim verified promotional credits and negotiate SaaS contracts.'
+    existingArticle?.metaDescription || existingArticle?.excerpt || ''
   );
   const [coverImage, setCoverImage] = useState(
-    existingArticle?.coverImage ||
-      existingArticle?.metaImage ||
-      'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80'
+    existingArticle?.coverImage || existingArticle?.metaImage || ''
   );
-  const [tagsText, setTagsText] = useState((existingArticle?.tags || ['SaaS Deals', 'Cloud Credits', 'AI Tools']).join(', '));
+  const [tagsText, setTagsText] = useState((existingArticle?.tags || []).join(', '));
   const [keyTakeawaysText, setKeyTakeawaysText] = useState(
-    (existingArticle?.keyTakeaways || [
-      'Always audit active user seats and idle staging clusters before annual renewals.',
-      'Stack early-stage founder credits with cloud vendor marketplace credits.',
-      'Check Couponify verification timestamps before finalizing checkout.',
-    ]).join('\n')
+    (existingArticle?.keyTakeaways || []).join('\n')
   );
   const [relatedDealSlugsText, setRelatedDealSlugsText] = useState(
     (existingArticle?.relatedDealSlugs || []).join(', ')
@@ -95,7 +88,7 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
     if (existingArticle?.sections && existingArticle.sections.length > 0) {
       return existingArticle.sections.map((s) => `## ${s.heading}\n\n${s.body}`).join('\n\n');
     }
-    return `## The 2026 Software Savings Landscape\n\nModern engineering and product teams face mounting software subscription costs. By actively claiming partner credits, startups can preserve runway while leveraging tier-one cloud platforms and AI models.\n\n### Essential Rules of Procurement\n- Audit seat sprawl before annual enterprise renewals.\n- Claim cloud compute credits on staging clusters prior to launch.\n- Use verified partner codes for database and issue tracking tooling.\n\n> **Pro-Tip:** Always verify coupon validity dates and tier eligibility prior to submitting annual payment credentials.`;
+    return '';
   });
 
   // Editor View Tab: 'write' | 'preview'
@@ -193,42 +186,39 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
 
     const tagsArray = tagsText
       ? tagsText.split(',').map((s) => s.trim()).filter(Boolean)
-      : ['SaaS', 'Cloud', 'AI Tools'];
+      : [];
 
     const newOrUpdatedArticle: BlogArticle = {
       slug: generatedSlug,
       title: title.trim(),
-      excerpt:
-        metaDescription.trim().slice(0, 160) ||
-        'A comprehensive guide on maximizing savings and promotional credits.',
-      category: category.trim() || 'AI Tools',
+      excerpt: metaDescription.trim().slice(0, 160),
+      category: category.trim() || 'Guides',
       readingTime: readingTime || '5 min read',
       publishDate: publishDate || 'Today',
-      authorName: authorName || 'Alex Vance',
-      authorRole: authorRole || 'Tech Finance & Cloud Editor',
+      authorName: authorName.trim() || 'Editorial Team',
+      authorRole: authorRole.trim(),
       authorInitials:
-        authorInitials ||
-        (authorName
+        authorInitials.trim() ||
+        (authorName.trim()
           ? authorName
+              .trim()
               .split(' ')
               .map((n) => n[0])
               .join('')
               .slice(0, 2)
               .toUpperCase()
-          : 'AV'),
+          : 'ED'),
       authorAvatar: coverImage || undefined,
       isFeatured,
       metaTitle: metaTitle.trim() || title.trim(),
-      metaDescription:
-        metaDescription.trim() ||
-        'A comprehensive guide on maximizing savings and promotional credits.',
+      metaDescription: metaDescription.trim(),
       metaImage: coverImage.trim(),
       coverImage: coverImage.trim(),
       tags: tagsArray,
       content: content.trim(),
       keyTakeaways: keyTakeawaysText
         ? keyTakeawaysText.split('\n').filter((l) => l.trim().length > 0)
-        : ['Verify active promotions before signing up for annual tiers.'],
+        : [],
       sections: existingArticle?.sections || [],
       relatedDealSlugs: relatedDealSlugsText
         ? relatedDealSlugsText.split(',').map((s) => s.trim()).filter(Boolean)
@@ -617,7 +607,7 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                         insertMarkdown(
                           '\n\n![Image description](',
                           ')\n\n',
-                          'https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=1200&q=80'
+                          'https://'
                         )
                       }
                       title="Inline Image"
@@ -728,9 +718,7 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                   <div className="prose dark:prose-invert max-w-none text-left">
                     <RichArticleRenderer
                       content={content || '*No content written yet. Switch to the Write tab to begin drafting.*'}
-                      onNavigate={(path) => {
-                        console.log('Preview link clicked:', path);
-                      }}
+                      onNavigate={() => {}}
                     />
                   </div>
                 </div>
@@ -816,17 +804,21 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
 
               {/* Rendered Preview Card */}
               <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                <div className="h-36 w-full bg-slate-200 dark:bg-slate-800 relative overflow-hidden">
-                  <img
-                    src={coverImage}
-                    alt="Social preview"
-                    className="w-full h-full object-cover"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).src =
-                        'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80';
-                    }}
-                  />
-                  <div className="absolute top-2.5 left-2.5">
+                <div className="h-36 w-full bg-gradient-to-br from-slate-200 to-slate-300 dark:from-slate-800 dark:to-slate-900 relative overflow-hidden">
+                  {coverImage ? (
+                    <ProgressiveImage
+                      src={coverImage}
+                      alt="Social preview"
+                      eager
+                      containerClassName="w-full h-full"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-slate-400">
+                      <ImageIcon className="h-8 w-8 opacity-40" />
+                    </div>
+                  )}
+                  <div className="absolute top-2.5 left-2.5 z-20">
                     <span className="text-[10px] font-bold uppercase tracking-wider bg-slate-950/70 text-white px-2 py-0.5 rounded-full backdrop-blur-xs">
                       {category || 'Savings Guide'}
                     </span>
@@ -835,14 +827,13 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
 
                 <div className="p-3.5 space-y-1.5 text-left bg-white dark:bg-slate-900">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    COUPONIFY.APP / BLOG / {slug || 'how-to-save'}
+                    COUPONIFY.APP / BLOG / {slug || 'slug'}
                   </div>
                   <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
-                    {metaTitle || title || 'How to Maximize Software Savings in 2026'}
+                    {metaTitle || title || 'Article Title'}
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                    {metaDescription ||
-                      'A comprehensive guide with actionable strategies to claim credits and negotiate renewals.'}
+                    {metaDescription || 'Article description preview...'}
                   </p>
                 </div>
               </div>
@@ -855,44 +846,11 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
               </label>
               <input
                 type="url"
-                placeholder="https://images.unsplash.com/... or hosted URL"
+                placeholder="https://... hosted image URL"
                 value={coverImage}
                 onChange={(e) => setCoverImage(e.target.value)}
                 className="w-full h-10 px-3 text-xs sm:text-sm rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
               />
-
-              {/* Sample preset cover images */}
-              <div className="pt-1">
-                <span className="text-[11px] text-slate-400 block mb-1.5">Preset Unsplash covers:</span>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    {
-                      label: 'Cloud',
-                      url: 'https://images.unsplash.com/photo-1544197150-b99a580bb7a8?auto=format&fit=crop&w=1200&q=80',
-                    },
-                    {
-                      label: 'AI & Code',
-                      url: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80',
-                    },
-                    {
-                      label: 'Fintech',
-                      url: 'https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=1200&q=80',
-                    },
-                  ].map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      onClick={() => setCoverImage(p.url)}
-                      className="h-12 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 relative hover:border-blue-600 group cursor-pointer"
-                    >
-                      <img src={p.url} alt={p.label} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
-                      <span className="absolute inset-0 bg-slate-950/40 flex items-center justify-center text-[10px] text-white font-semibold">
-                        {p.label}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
             </div>
 
             {/* Publishing Settings & Metadata */}
